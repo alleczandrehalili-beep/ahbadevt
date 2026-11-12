@@ -12,6 +12,53 @@
   var PORT_STATUSES = [STATUS.AWT, STATUS.AWO, STATUS.VACANT, STATUS.RELEASED, STATUS.HILOSS, STATUS.DEFECTIVE];
   var DEFAULTS = { freshnessDays: 14, fullMultiplier: 2, gpsFlagM: 50 };
 
+  // ======================================================================================================================
+  // ---------- phase 19: the ACCOUNT LABEL of an 'Active (w/ tagging)' port (nap-27). Self-contained; exported as NapCore.acct ----------
+  // Same rule as the server (nap.desk_update_ports / set_port_pds / list_ports / _desk_result; change them together), the dashboard and the phone:
+  //   INPUT: spaces, tabs and dashes ('-' and the Unicode dashes U+2010..U+2015, U+2212) are removed; what is left must be EXACTLY 13 of
+  //   A-Z / a-z / 0-9 (ASCII only: a Cyrillic or full-width look-alike is refused; checked BEFORE upper-casing, so no locale can turn a
+  //   look-alike into A-Z); it is saved UPPER-CASE. 13 digits stay valid exactly as before.
+  //   KEY (comparing a STORED label, also older spellings): letters and digits only, upper-case = upper(regexp_replace(x, '[^A-Za-z0-9]', '', 'g')).
+  var ACCT = (function () {
+    var LEN = 13, D = String.fromCharCode;
+    var SEP = new RegExp('[\\s' + D(0x2010) + '-' + D(0x2015) + D(0x2212) + '-]+', 'g');
+    function str(v) { return String(v == null ? '' : v); }
+    // ' abc-1234 567890 ' -> 'ABC1234567890'. Only ASCII a-z is upper-cased; anything else is kept as typed so that it fails the check.
+    function norm(s) { return str(s).replace(SEP, '').replace(/[a-z]+/g, function (m) { return m.toUpperCase(); }); }
+    function count(s) { return Array.from(s).length; }
+    // '' when the label is valid, else the message for the person typing it
+    function error(s) {
+      var a = norm(s);
+      if (!a) return 'Enter the 13-character account label (letters and numbers).';
+      if (!/^[A-Z0-9]+$/.test(a)) return 'Letters and numbers only.';
+      if (a.length !== LEN) return 'Exactly 13 characters (' + count(a) + ' entered).';
+      return '';
+    }
+    function valid(s) { return error(s) === ''; }
+    // the comparison KEY of a stored label (the server's index expression nap_ports_acct_key)
+    function key(s) { return str(s).replace(/[^A-Za-z0-9]+/g, '').toUpperCase(); }
+    function keyOk(s) { return /^[A-Z0-9]{13}$/.test(key(s)); }
+    // the Ports-tab search text: 13 digits (spaces / dashes allowed, as before) or 13 letters / numbers typed WITHOUT spaces = an account label
+    // (the value to send); anything else = part of a stencil (null). A stencil always has spaces, so 'QCY03 LP114 NP1' stays a stencil search.
+    function query(q) {
+      var t = str(q).trim(), n = t.replace(SEP, '');
+      if (/^[0-9]{13}$/.test(n)) return n;
+      if (!/\s/.test(t) && /^[A-Za-z0-9]{13}$/.test(n)) return n.toUpperCase();
+      return null;
+    }
+    function hasLetter(s) { return /[A-Za-z]/.test(norm(s)); }
+    // a save refused by a database WITHOUT phase 19 (it still answers NAP_TAG_FORMAT / NAP_PDS_NEEDS_ACCT for a label with letters): the readable
+    // message, or '' when the error is something else. labels = the label(s) of that save.
+    function olderServer(err, labels) {
+      var m = str(err && (err.message || err.code) || err);
+      if (!/NAP_TAG_FORMAT|NAP_PDS_NEEDS_ACCT/.test(m)) return '';
+      if (!(labels || []).some(function (l) { return hasLetter(l) && keyOk(l); })) return '';
+      return 'The database is not updated yet for account labels with letters: for now it accepts 13 digits only. Ask the system owner to apply the phase 19 update.';
+    }
+    return { LEN: LEN, norm: norm, error: error, valid: valid, key: key, keyOk: keyOk, query: query, hasLetter: hasLetter, olderServer: olderServer,
+             PLACEHOLDER: '13 letters / numbers', HINT: 'Exactly 13 letters or numbers (A-Z, 0-9). Spaces and dashes are removed; letters become capitals.' };
+  })();
+
   function opt(o) { var r = {}; for (var k in DEFAULTS) r[k] = (o && o[k] != null) ? o[k] : DEFAULTS[k]; return r; }
   function toMs(v) { return typeof v === 'number' ? v : v instanceof Date ? v.getTime() : Date.parse(v); }
   function isUsable(s) { return s === STATUS.VACANT || s === STATUS.RELEASED; }
@@ -113,6 +160,10 @@
       errors.push({ code: 'NAP_PORTS_INCOMPLETE', msg: 'Every port from P1 to P8 needs a status.' });
     var noTag = ports.filter(function (p) { return p.status === STATUS.AWT && !String(p.tag_acct || '').trim(); }).map(function (p) { return 'P' + p.port; });
     if (noTag.length) errors.push({ code: 'NAP_TAG_REQUIRED', msg: 'Enter the acct no. on the label of ' + noTag.join(', ') + '.' });
+    // phase 19: a typed label must be 13 letters / numbers (NapCore.acct); the phone sends ACCT.norm of it
+    var badTag = ports.filter(function (p) { return p.status === STATUS.AWT && String(p.tag_acct || '').trim() && !ACCT.valid(p.tag_acct); })
+      .map(function (p) { return 'P' + p.port + ': ' + ACCT.error(p.tag_acct); });
+    if (badTag.length) errors.push({ code: 'NAP_TAG_FORMAT', msg: 'Account label ' + badTag.join(' ') });
     if (!(a.photos >= 1)) errors.push({ code: 'NAP_PHOTO_REQUIRED', msg: 'At least one photo of the NAP reading is required.' });
     if (a.declaredFull) {
       var free = ports.filter(function (p) { return isUsable(p.status); }).map(function (p) { return 'P' + p.port; });
@@ -751,23 +802,18 @@
 
   // ======================================================================================================================
   // ---------- phase 11: DESK UPDATE of ports (nap-20, nap.desk_update_ports). Self-contained block; exported as NapCore.desk ----------
-  // Same rules as the server (change both together): the six statuses (never 'Unverified'); 'Active (w/ tagging)' needs EXACTLY 13 digits
-  // (spaces and dashes stripped); every other status sends no account number; reason 3..200 characters (trimmed); 1..8 distinct ports;
-  // ports whose status and account are unchanged are not sent.
+  // Same rules as the server (change both together): the six statuses (never 'Unverified'); 'Active (w/ tagging)' needs the account label:
+  // EXACTLY 13 letters / numbers (phase 19, NapCore.acct: spaces and dashes stripped, upper-cased); every other status sends no label;
+  // reason 3..200 characters (trimmed); 1..8 distinct ports; ports whose status and label are unchanged are not sent.
   var DESK = (function () {
-    var REASON_MIN = 3, REASON_MAX = 200, ACCT_LEN = 13;
-    // ' 1234-5678 90123 ' -> '1234567890123' (paste-friendly: spaces, tabs, dashes removed; anything else is kept so it fails the check)
-    function normAcct(s) { return String(s == null ? '' : s).replace(/[\s-]+/g, ''); }
-    function isAcct(s) { return /^[0-9]{13}$/.test(normAcct(s)); }
+    var REASON_MIN = 3, REASON_MAX = 200, ACCT_LEN = ACCT.LEN;
+    // ' abc-1234 567890 ' -> 'ABC1234567890' (paste-friendly: spaces, tabs, dashes removed, a-z upper-cased; anything else is kept so it fails)
+    function normAcct(s) { return ACCT.norm(s); }
+    function isAcct(s) { return ACCT.valid(s); }
     // '' when fine, else the message for one port {status, tag_acct}
     function portError(p) {
       if (!p || PORT_STATUSES.indexOf(p.status) < 0) return 'Choose a status.';
-      if (p.status === STATUS.AWT) {
-        var a = normAcct(p.tag_acct);
-        if (!a) return 'Enter the 13-digit account number.';
-        if (!/^[0-9]+$/.test(a)) return 'Digits only.';
-        if (a.length !== ACCT_LEN) return 'Exactly 13 digits (' + a.length + ' entered).';
-      }
+      if (p.status === STATUS.AWT) return ACCT.error(p.tag_acct);
       return '';
     }
     function reasonError(r) {
@@ -1149,7 +1195,7 @@
   // THE single source of the stage labels, colours and letters for the dashboard and the phone. Same rules as the server (change both
   // together): nap.stage_blocks_install = NOT_RFS / FOR_REHAB_REPAIR never installable (free 0); nap.stage_needs_audit = FOR_NAP_AUDIT first
   // in Aging; setting a FIRST stage = board + NAP technicians (stage_set_roles); changing / clearing one = admin / super with a reason
-  // (3..200); PDS mark = board + technicians (pds_mark_roles) on a port with a 13-digit account; PDS clear = admin / super with a reason.
+  // (3..200); PDS mark = board + technicians (pds_mark_roles) on a port with a 13-character account label (phase 19); PDS clear = admin / super with a reason.
   // Display: a NAP with a stage shows the STAGE as its primary status; the computed kind stays as the secondary field and in the filters.
   var P14 = (function () {
     var REASON_MIN = 3, REASON_MAX = 200, PORTS_PAGE = 100, PORTS_MAX = 500, BOX_STAGES_CHUNK = 1000;
@@ -1226,15 +1272,17 @@
       var x = o || {};
       return { client_id: x.clientId, box_id: x.boxId, stage: x.stage ? String(x.stage) : null, reason: reasonNorm(x.reason) || null };
     }
-    function acctDigits(s) { return str(s).replace(/[^0-9]/g, ''); }
-    function acctOk(s) { return /^[0-9]{13}$/.test(acctDigits(s)); }
-    // PDS on one port: '' when ok, else why not (mark: needs the 13-digit account; clear: admin + reason)
+    // phase 19: the comparison KEY of a stored label (letters and digits, upper-case; NapCore.acct.key). The name acctDigits is kept for the
+    // callers; for a label of digits and separators it is the same value as before.
+    function acctDigits(s) { return ACCT.key(s); }
+    function acctOk(s) { return ACCT.keyOk(s); }
+    // PDS on one port: '' when ok, else why not (mark: needs the 13-character account label; clear: admin + reason)
     function pdsError(port, on, note, r) {
       var p = port || {}, rr = r || {}, n = reasonNorm(note).length;
       if (n > REASON_MAX) return 'The note has at most ' + REASON_MAX + ' characters (' + n + ' entered).';
       if (on) {
         if (!rr.pdsMark) return 'You cannot mark PDS ports.';
-        if (!acctOk(p.tag_acct)) return 'Save the 13-digit account number of this port first.';
+        if (!acctOk(p.tag_acct)) return 'Save the 13-character account label (letters and numbers) of this port first.';
         return '';
       }
       if (!rr.pdsClear) return 'Only an admin can clear a PDS mark.';
@@ -1245,7 +1293,8 @@
       var x = o || {};
       return { client_id: x.clientId, box_id: x.boxId, np: Number(x.np), port: Number(x.port), pds: x.pds === true, note: reasonNorm(x.note) || null };
     }
-    // the PORT tab: filters -> nap.list_ports arguments; '' = no filter. Text: 13 digits (dashes / spaces ignored) = account, else stencil.
+    // the PORT tab: filters -> nap.list_ports arguments; '' = no filter. Text: an account label (NapCore.acct.query: 13 digits with or
+    // without spaces / dashes, or 13 letters / numbers without spaces) = account, else stencil.
     var PORT_STATUS_FILTERS = [STATUS.AWT, STATUS.AWO, STATUS.VACANT, STATUS.RELEASED, STATUS.HILOSS, STATUS.DEFECTIVE, STATUS.UNVERIFIED];
     function portsDefaults() { return { barangay: '', district: '', stage: '', pdsOnly: false, status: '', q: '' }; }
     function portsError(f) {
@@ -1253,13 +1302,13 @@
       if (x.stage && !filterOk(x.stage)) return 'Unknown stage filter.';
       if (x.status && PORT_STATUS_FILTERS.indexOf(x.status) < 0) return 'Unknown port status.';
       if (q.length > 80) return 'The search text has at most 80 characters.';
-      if (q && !acctOk(q) && q.replace(/\s+/g, '').length < 2) return 'Type at least 2 characters of the stencil, or a 13-digit account number.';
+      if (q && ACCT.query(q) == null && q.replace(/\s+/g, '').length < 2) return 'Type at least 2 characters of the stencil, or a 13-character account label.';
       return '';
     }
     function portsArgs(f, cursor, limit) {
-      var x = f || {}, c = cursor || null, q = str(x.q).trim();
+      var x = f || {}, c = cursor || null, q = str(x.q).trim(), aq = ACCT.query(q);
       return { p_barangay: x.barangay || null, p_district: x.district || null, p_stage: x.stage || null, p_pds_only: x.pdsOnly === true, p_status: x.status || null,
-               p_q: q ? (acctOk(q) ? acctDigits(q) : q) : null, p_limit: Math.max(1, Math.min(PORTS_MAX, Math.floor(Number(limit) || PORTS_PAGE))),
+               p_q: q ? (aq != null ? aq : q) : null, p_limit: Math.max(1, Math.min(PORTS_MAX, Math.floor(Number(limit) || PORTS_PAGE))),
                p_after_stencil: c ? c.stencil : null, p_after_np: c ? Number(c.np) : null, p_after_port: c ? Number(c.port) : null };
     }
     // the keyset cursor after a page (null = that was the last page)
@@ -1276,7 +1325,7 @@
       if (x.barangay) out.push(x.barangay);
       if (x.stage) out.push(x.stage === 'any' ? 'with a stage' : x.stage === 'none' ? 'without a stage' : 'Stage: ' + label(x.stage));
       if (x.status) out.push(x.status);
-      if (str(x.q).trim()) out.push((acctOk(x.q) ? 'account ' : 'stencil contains ') + '"' + str(x.q).trim() + '"');
+      if (str(x.q).trim()) out.push((ACCT.query(x.q) != null ? 'account ' : 'stencil contains ') + '"' + str(x.q).trim() + '"');
       return out.length ? out.join(' · ') : 'All ports';
     }
     // the phone audit form: the extra calls after a saved audit (never part of submit_audit), each with its own fresh client_id
@@ -1301,8 +1350,378 @@
              newClientId: function () { return DESK.newClientId(); } };
   })();
   // ======================================================================================================================
+  // ---------- phase 15: DELETE / RESTORE a NAP, duplicate NP overlaps (nap-24). Pure helpers for the dashboard (tested in nap-phase15.test.mjs) ----------
+  // A deleted NAP = an inactive box whose deactivated_reason starts with 'Deleted by ' (the server rule nap._deleted). Delete = board roles
+  // (dispatcher / admin / super); restore and merge = admin / super. A NAP with data needs its stencil typed to confirm.
+  var P15 = (function () {
+    var REASON_MIN = 3, REASON_MAX = 200, LIST_PAGE = 50, LIST_MAX = 200, DELETED_PREFIX = 'Deleted by ';
+    var BOARD = ['dispatcher', 'admin', 'superadmin'], ADMIN = ['admin', 'superadmin'];
+    function str(v) { return String(v == null ? '' : v); }
+    function n0(v) { var n = Number(v); return isFinite(n) && n > 0 ? n : 0; }
+    function plural(n, one, many) { return n + ' ' + (n === 1 ? one : (many || one + 's')); }
+    // who sees what (the server is the real guard): never a viewer, a field team or a session handed over from the phone
+    function rights(role, handoff) {
+      var r = str(role), ok = !handoff;
+      return { del: ok && BOARD.indexOf(r) >= 0, restore: ok && ADMIN.indexOf(r) >= 0, merge: ok && ADMIN.indexOf(r) >= 0, lists: ok && BOARD.indexOf(r) >= 0 };
+    }
+    function isDeletedReason(reason) { return str(reason).indexOf(DELETED_PREFIX) === 0; }
+    function reasonNorm(t) { return str(t).replace(/\s+/g, ' ').trim(); }
+    function reasonError(t) {
+      var n = reasonNorm(t).length;
+      if (n < REASON_MIN) return 'Enter the reason (' + REASON_MIN + ' to ' + REASON_MAX + ' characters).';
+      if (n > REASON_MAX) return 'At most ' + REASON_MAX + ' characters (' + n + ' entered).';
+      return '';
+    }
+    // counts = delete_box_preview().counts. Empty = nothing a person ever recorded (the server rule nap._counts_empty).
+    function isEmpty(c) {
+      var x = c || {};
+      return n0(x.audits) === 0 && n0(x.ports_checked) === 0 && n0(x.remarks) === 0 && n0(x.pds_ports) === 0 && n0(x.dispatch_open) === 0 && n0(x.dispatch_other) === 0;
+    }
+    // the lines the delete dialog shows (plain text; the dashboard escapes them)
+    function countLines(c) {
+      var x = c || {}, out = [];
+      if (isEmpty(x)) out.push('Nothing was recorded on this NAP (no audits, port readings, remarks, PDS marks or dispatch items).');
+      else {
+        var parts = [plural(n0(x.audits), 'audit'), plural(n0(x.photos), 'photo'), plural(n0(x.ports_checked), 'checked port'), plural(n0(x.remarks), 'remark'), plural(n0(x.pds_ports), 'PDS mark'),
+                     plural(n0(x.dispatch_open) + n0(x.dispatch_other), 'dispatch item')];
+        out.push('This NAP has ' + parts.join(', ') + '. They are KEPT (the audits stay in the Audits tab).');
+      }
+      if (n0(x.dispatch_open)) out.push(plural(n0(x.dispatch_open), 'open dispatch item') + ' will be cancelled.');
+      return out;
+    }
+    // the dialog state -> {ok, needsTyped, reasonError, typedError}
+    function deleteCheck(o) {
+      var x = o || {}, pv = x.preview || {}, needs = pv.needs_typed_confirm === true || (pv.needs_typed_confirm == null && !isEmpty(pv.counts));
+      var re = reasonError(x.reason), te = '';
+      if (needs && normStencil(x.typed) !== normStencil(pv.stencil)) te = 'Type the stencil ' + str(pv.stencil) + ' to confirm.';
+      var blocked = pv.can_delete === false ? (pv.deleted ? 'This NAP is already deleted.' : 'This NAP is deactivated: it is already hidden from every list.') : '';
+      return { ok: !re && !te && !blocked && !!pv.box_id, needsTyped: needs, reasonError: re, typedError: te, blocked: blocked };
+    }
+    function deletePayload(o) {
+      var x = o || {};
+      return { client_id: x.clientId, box_id: x.boxId, reason: reasonNorm(x.reason), confirm: true, confirm_stencil: x.needsTyped ? normStencil(x.typed) : null };
+    }
+    function restorePayload(o) { var x = o || {}; return { client_id: x.clientId, box_id: x.boxId, reason: reasonNorm(x.reason) }; }
+    function npList(a) { return (a || []).map(Number).filter(function (n) { return isFinite(n); }).sort(function (p, q) { return p - q; }); }
+    // one np_overlaps row -> 'NP3 also exists in QCY001 LP10 NP3 (1 audit, 2 checked ports)'
+    function overlapText(r) {
+      var x = r || {}, c = npList(x.common_nps), bits = [plural(n0(x.audits), 'audit'), plural(n0(x.ports_checked), 'checked port')];
+      if (n0(x.dispatch_open)) bits.push(plural(n0(x.dispatch_open), 'open dispatch item'));
+      return 'NP' + (c.length ? c.join(', NP') : '?') + ' also ' + (c.length > 1 ? 'exist' : 'exists') + ' in ' + str(x.stencil) + ' (' + bits.join(', ') + ')';
+    }
+    // a list_np_overlaps row -> its 'shared' text
+    function pairText(p) { var c = npList(p && p.common_nps); return 'Both have NP' + c.join(', NP'); }
+    // the args of nap.list_np_overlaps / nap.deleted_boxes (bounded like the server)
+    function listArgs(o) {
+      var x = o || {}, lim = Math.max(1, Math.min(LIST_MAX, Math.floor(Number(x.limit)) || LIST_PAGE)), off = Math.max(0, Math.floor(Number(x.offset)) || 0);
+      var a = { p_barangay: str(x.barangay).trim() || null, p_limit: lim, p_offset: off };
+      if (x.deleted) a.p_q = normStencil(x.q).length >= 2 ? normStencil(x.q).slice(0, 80) : null;
+      return a;
+    }
+    // the server's refusals, in one sentence (the NAP_ code stripped)
+    var CODES = { NAP_CONFIRM_REQUIRED: 'Type the stencil exactly to confirm (this NAP has data).', NAP_ALREADY_DELETED: 'This NAP is already deleted.',
+                  NAP_INACTIVE: 'This NAP is deactivated (NAP Master import or merge): it is already hidden.', NAP_NOT_DELETED: 'This NAP is not a deleted NAP.',
+                  NAP_FORBIDDEN: 'You do not have the right to do this.', NAP_REASON_REQUIRED: 'Enter the reason (3 to 200 characters).', NAP_BAD_BOX: 'This NAP was not found.' };
+    function errorText(e) {
+      var code = str(e && e.code), msg = str(e && typeof e === 'object' ? e.message : e).replace(/^NAP_[A-Z_]+:\s*/, '');
+      return msg || CODES[code] || 'Unknown error';
+    }
+    return { REASON_MIN: REASON_MIN, REASON_MAX: REASON_MAX, LIST_PAGE: LIST_PAGE, LIST_MAX: LIST_MAX, DELETED_PREFIX: DELETED_PREFIX, CODES: CODES,
+             rights: rights, isDeletedReason: isDeletedReason, reasonNorm: reasonNorm, reasonError: reasonError, isEmpty: isEmpty, countLines: countLines,
+             deleteCheck: deleteCheck, deletePayload: deletePayload, restorePayload: restorePayload, overlapText: overlapText, pairText: pairText, listArgs: listArgs,
+             errorText: errorText, newClientId: function () { return DESK.newClientId(); } };
+  })();
+  // ======================================================================================================================
+  // ---------- phase 16: the NAP CARD on the Board map (nap-25 nap.box_card). Pure helpers for the dashboard (tested in nap-phase16.test.mjs) ----------
+  // The card shows the marker's box_status row at once (no request) and, after the hover intent delay (or a tap / click), ONE nap.box_card read
+  // (cached per box for 60 s, at most one request in flight, the newest wanted box wins, answers for an older wish are dropped). A database
+  // without nap-25: one probe, then the instant part only. Board roles see the last check's team and the open dispatch item; everyone else not.
+  // No account numbers, photos or remark text ever reach the card (the server does not send them).
+  var P16 = (function () {
+    var DELAY = 250, TTL = 60000, CACHE_MAX = 200, HIDE_GRACE = 220, BOARD = ['dispatcher', 'admin', 'superadmin'];
+    var CODES = { T: STATUS.AWT, A: STATUS.AWO, V: STATUS.VACANT, R: STATUS.RELEASED, H: STATUS.HILOSS, D: STATUS.DEFECTIVE, U: STATUS.UNVERIFIED };
+    // the port breakdown, in the order the card lists it (key = nap.box_card counts key)
+    var BREAK = [{ key: 'awt', code: 'T', label: 'Active w/ tagging', short: 'Act+T' }, { key: 'awo', code: 'A', label: 'Active w/o tagging', short: 'Act' },
+                 { key: 'vacant', code: 'V', label: 'Vacant', short: 'Vac' }, { key: 'released', code: 'R', label: 'Released', short: 'Rel' },
+                 { key: 'hiloss', code: 'H', label: 'Hi Loss', short: 'Hi' }, { key: 'defective', code: 'D', label: 'Defective', short: 'Def' },
+                 { key: 'unverified', code: 'U', label: 'Unverified', short: '?' }];
+    var KIND = { installable: 'Installable', full: 'Full', issue: 'Issue', stale: 'Stale', unverified: 'Unverified' };
+    var REASONS = ['stage_blocks', 'unverified', 'installable', 'full', 'pds_only', 'stale', 'issue', 'no_free'];
+    var GEO = { audit: 'GPS from a team audit', manual: 'Set manually (dashboard / import)', seed: 'From the master list (seed)' };
+    function str(v) { return String(v == null ? '' : v); }
+    function n0(v) { var n = Number(v); return isFinite(n) && n > 0 ? Math.floor(n) : 0; }
+    function plural(n, one, many) { return n + ' ' + (n === 1 ? one : (many || one + 's')); }
+    // who sees the board-only lines (the server decides too: it sends null to everyone else)
+    function rights(role, handoff) { return { board: !handoff && BOARD.indexOf(str(role)) >= 0 }; }
+    // 'NOT RFS - Not ready for selling' -> 'NOT RFS'
+    function stageShort(code) { var s = P14.stage(code); return s ? s.label.split(' - ')[0] : ''; }
+    // the reason code of a box without the card yet (from the map row; the server's code replaces it)
+    function instantReason(box, freshDays) {
+      var b = box || {}, fd = n0(freshDays) || DEFAULTS.freshnessDays;
+      if (P14.blocksInstall(b.stage)) return 'stage_blocks';
+      if (b.kind === 'unverified' || !n0(b.checked)) return 'unverified';
+      if (b.kind === 'installable') return 'installable';
+      if (b.kind === 'full') return 'full';
+      if (b.age_days != null && Number(b.age_days) > fd) return 'stale';
+      if (b.kind === 'issue') return 'issue';
+      return 'no_free';
+    }
+    // one line: why it is or is not installable (x = the card or the box: free, total, checked, bad, age_days, stage, counts)
+    function reasonText(code, x) {
+      var b = x || {}, total = n0(b.total), c = b.counts || {};
+      switch (code) {
+        case 'installable': return 'Installable: ' + plural(n0(b.free), 'fresh free port');
+        case 'stage_blocks': return 'Not installable: stage ' + (stageShort(b.stage) || 'blocks installs');
+        case 'full': return 'Full: all ' + total + ' ports active';
+        case 'unverified': return 'Not installable: never checked (' + plural(total, 'port') + ' unverified)';
+        case 'pds_only': return 'Not installable: the free port' + (n0(c.pds) === 1 ? ' is' : 's are') + ' marked PDS';
+        case 'stale': return 'Stale: last check ' + (b.age_days == null ? 'too long ago' : plural(n0(b.age_days), 'day') + ' ago');
+        case 'issue': return 'Not installable: ' + plural(n0(b.bad), 'Hi Loss / Defective port') + ', no fresh free port';
+        case 'no_free': return 'Not installable: no fresh free port (' + n0(b.checked) + ' of ' + total + ' ports checked)';
+        default: return '';
+      }
+    }
+    function reasonOk(code) { return code === 'installable'; }
+    // per NAP number: 8 dots {port, code, status, pds, title}; nps = nap.box_card nps [{np, s, pds}]
+    function grid(nps) {
+      return (Array.isArray(nps) ? nps : []).slice(0, 32).map(function (r) {
+        var s = str(r && r.s), p = str(r && r.pds), np = n0(r && r.np), dots = [];
+        for (var i = 0; i < 8; i++) {
+          var code = Object.prototype.hasOwnProperty.call(CODES, s.charAt(i)) ? s.charAt(i) : 'U', pds = p.charAt(i) === '1';
+          dots.push({ port: i + 1, code: code, status: CODES[code], pds: pds, title: 'NP' + np + ' P' + (i + 1) + ': ' + CODES[code] + (pds ? ' (PDS)' : '') });
+        }
+        return { np: np, dots: dots };
+      });
+    }
+    function breakdown(counts) { var c = counts || {}; return BREAK.map(function (k) { return { key: k.key, code: k.code, label: k.label, short: k.short, n: n0(c[k.key]) }; }); }
+    function geoText(src, hasCoords) { return (GEO[str(src)] || 'Unknown source') + (hasCoords === false ? ' · no coordinates yet' : ''); }
+    function isoDay(v) { var t = toMs(v); return isFinite(t) ? fmtManila(t).slice(0, 10) : ''; }
+    function lastText(last, box) {
+      if (last && last.at) {
+        var d = n0(last.days);
+        return 'Last check: ' + (d === 0 ? 'today' : plural(d, 'day') + ' ago') + ' (' + isoDay(last.at) + ')' + (last.team ? ' by ' + str(last.team) : '') + (last.desk ? ' (desk update)' : '');
+      }
+      if (last === null) return 'Last check: none (no audit yet)';
+      var b = box || {};   // instant: the newest port reading of the map row
+      return b.age_days == null ? 'Last check: not yet visited' : 'Last check: ' + (Number(b.age_days) === 0 ? 'today' : plural(n0(b.age_days), 'day') + ' ago');
+    }
+    function dispatchText(d) {
+      if (!d || !d.status) return 'Dispatch: none open';
+      return 'Dispatch: ' + str(d.status) + (d.team ? ' to ' + str(d.team) : '') + (d.due_date ? ' · due ' + str(d.due_date) : '');
+    }
+    // everything the card shows, as plain text / numbers (the dashboard escapes): box = the marker's row, card = nap.box_card or null
+    function model(box, card, o) {
+      var b = box || {}, c = card && typeof card === 'object' && !card.missing ? card : null, x = c || b, opt = o || {}, r = rights(opt.role, opt.handoff);
+      var stage = P14.stage(x.stage), kind = str(x.kind);
+      var reason = c && REASONS.indexOf(c.reason) >= 0 ? c.reason : instantReason(b, opt.freshDays);
+      var nps = Array.isArray(x.np_numbers) ? x.np_numbers.map(Number).filter(function (n) { return isFinite(n); }) : [];
+      var m = {
+        box_id: str(b.box_id || x.box_id), stencil: str(x.stencil), barangay: str(x.barangay), street: str(x.street), nps: nps, npText: nps.length ? 'NP' + nps.join(', NP') : '',
+        total: n0(x.total), primary: stage ? { type: 'stage', label: stage.label, letter: stage.letter, color: stage.color } : { type: 'kind', kind: kind, label: KIND[kind] || kind },
+        second: stage ? (KIND[kind] || kind) : '', kind: kind,
+        reason: reason, reasonText: reasonText(reason, x), installable: reasonOk(reason),
+        stats: [{ key: 'free', label: 'Free', n: n0(x.free), hint: 'fresh free ports' }, { key: 'checked', label: 'Checked', n: n0(x.checked), of: n0(x.total) },
+                { key: 'bad', label: 'Hi Loss / Def', n: n0(x.bad) }],
+        loaded: !!c, full: null, grid: [], last: lastText(c ? c.last : undefined, b), dispatch: null, geo: null
+      };
+      if (c) {
+        var k = c.counts || {};
+        m.stats.push({ key: 'pds', label: 'PDS', n: n0(k.pds) }, { key: 'remarks', label: 'Remarks', n: n0(k.remarks) }, { key: 'unverified', label: 'Unverified', n: n0(k.unverified) });
+        m.full = breakdown(k);
+        m.grid = grid(c.nps);
+        m.geo = geoText(c.geo_source, c.has_coords);
+        if (r.board && c.dispatch_visible === true) m.dispatch = dispatchText(c.dispatch);
+      }
+      return m;
+    }
+    // a small TTL cache (per box id); now() injected for tests
+    function cache(ttl, max, now) {
+      var map = {}, keys = [], t = ttl || TTL, lim = max || CACHE_MAX, clock = now || function () { return Date.now(); };
+      function del(k) { delete map[k]; var i = keys.indexOf(k); if (i >= 0) keys.splice(i, 1); }
+      return {
+        get: function (k) { var e = map[k]; if (!e) return null; if (clock() - e.at > t) { del(k); return null; } return e.v; },
+        set: function (k, v) { del(k); map[k] = { v: v, at: clock() }; keys.push(k); while (keys.length > lim) del(keys[0]); },
+        forget: function (k) { del(k); }, clear: function () { map = {}; keys = []; }, size: function () { return keys.length; }
+      };
+    }
+    // the request side: at most ONE request in flight; while it runs only the newest wish is kept; an answer goes to its caller only if that is
+    // still the newest wish (sequence token); a 'missing' answer (no nap-25) turns the loader off for good (one probe). o.fetch(id) -> Promise.
+    function loader(o) {
+      var c = cache(o.ttl, o.max, o.now), busy = null, want = null, seq = 0, off = false, sent = 0;
+      function deliver(w, res) { if (w && w.seq === seq && typeof w.cb === 'function') { try { w.cb(res); } catch (e) { /* the caller's own error */ } } }
+      function start() {
+        var w = want; want = null; if (!w) return;
+        var hit = c.get(w.id); if (hit) { deliver(w, { card: hit, cached: true }); return; }
+        busy = w; sent++;
+        var p; try { p = Promise.resolve(o.fetch(w.id)); } catch (e) { p = Promise.reject(e); }
+        p.then(function (card) {
+          if (card && card.missing) { off = true; return { off: true }; }
+          c.set(w.id, card); return { card: card };
+        }, function (e) { return { error: e }; }).then(function (res) {
+          busy = null;
+          if (res.off) { deliver(w, res); if (want) { var x = want; want = null; deliver(x, res); } return; }
+          deliver(w, res);
+          if (want) start();
+        });
+      }
+      return {
+        request: function (id, cb) {
+          var w = { id: id, cb: cb, seq: ++seq };
+          if (off) { deliver(w, { off: true }); return; }
+          var hit = c.get(id); if (hit) { deliver(w, { card: hit, cached: true }); return; }
+          if (busy && busy.id === id) { busy.cb = cb; busy.seq = w.seq; want = null; return; }   // the same box is already on its way
+          want = w; if (!busy) start();
+        },
+        cancel: function () { seq++; want = null; },   // the card closed: nothing queued is sent, an answer on its way is cached, not shown
+        forget: function (id) { if (id) c.forget(id); else c.clear(); },
+        cached: function (id) { return c.get(id); },
+        isOff: function () { return off; }, inFlight: function () { return busy ? 1 : 0; }, sent: function () { return sent; }
+      };
+    }
+    // hover intent: fn runs only when the pointer stays on the same key for `delay` ms (a sweep over many markers runs nothing)
+    function intent(o) {
+      var t = null, key = null, d = o && o.delay != null ? o.delay : DELAY, set = (o && o.setTimeout) || setTimeout, clr = (o && o.clearTimeout) || clearTimeout;
+      return {
+        over: function (k, fn) { if (t && key === k) return; if (t) clr(t); key = k; t = set(function () { t = null; key = null; fn(); }, d); },
+        out: function () { if (t) clr(t); t = null; key = null; },
+        pending: function () { return t ? key : null; }
+      };
+    }
+    // where the card goes inside the map box (container pixels): next to the marker (right, else left), clamped below the top tool row
+    // (o.top = Locate me / Expand map), right of the zoom buttons (o.left) and above the scale / attribution (o.bottom); a narrow map (< 560 px,
+    // phones) or a marker outside the view: docked along the bottom edge (CSS), never over the top controls.
+    function place(anchor, card, box, o) {
+      var a = anchor || {}, c = card || {}, b = box || {}, r = o || {}, gap = 14, m = 8;
+      var top = n0(r.top) || 52, left = n0(r.left) || 54, bottom = n0(r.bottom) || 24, bw = Number(b.w) || 0, bh = Number(b.h) || 0, cw = Number(c.w) || 0, ch = Number(c.h) || 0;
+      var x = Number(a.x), y = Number(a.y);
+      if (bw < 560 || !isFinite(x) || !isFinite(y) || x < 0 || y < 0 || x > bw || y > bh) return { mode: 'dock', maxH: Math.max(120, bh - Math.max(top, 84) - 30) };
+      var maxH = Math.max(120, bh - top - bottom), h = Math.min(ch, maxH);
+      var lx = x + gap; if (lx + cw > bw - m) lx = x - gap - cw;
+      lx = Math.max(left, Math.min(lx, bw - m - cw));
+      var ty = Math.max(top, Math.min(y - h / 2, bh - bottom - h));
+      return { mode: 'anchor', left: Math.round(lx), top: Math.round(ty), maxH: Math.round(maxH) };
+    }
+    return { DELAY: DELAY, TTL: TTL, CACHE_MAX: CACHE_MAX, HIDE_GRACE: HIDE_GRACE, CODES: CODES, BREAK: BREAK, REASONS: REASONS, place: place,
+             rights: rights, stageShort: stageShort, instantReason: instantReason, reasonText: reasonText, grid: grid, breakdown: breakdown, geoText: geoText,
+             lastText: lastText, dispatchText: dispatchText, model: model, cache: cache, loader: loader, intent: intent };
+  })();
+  // ======================================================================================================================
+
+  // ---------- phase 17: the technician MAP VIEW of the Board (dashboard only). Pure helpers (tested in nap-phase17.test.mjs) ----------
+  // A NAP technician (role 'field') who opens NAP VIEW on the phone sees only the KPI tiles, the subscriber search / radius row and the map;
+  // the NAP card (phase 16), the NAP detail, the NAP list and the legend open on demand as sheets.
+  var P17 = (function () {
+    var NARROW = 700, PREF_KEY = 'ahba-nap-techmap', MAP_MIN = 380, SHEETS = ['detail', 'list', 'legend'];
+    var LABEL = { full: 'Show full dashboard', map: 'Map view' };
+    var SHEET_TITLE = { detail: 'NAP details', list: 'NAP list', legend: 'Legend' };
+    function pref(v) { return v === 'map' || v === 'full' ? v : ''; }
+    // THE RULE (the only place it is written down): the technician map view is for NAP technician sessions only (role 'field': a session
+    // handed over from the FieldOps NAP VIEW tile, or a FieldOps account signed in on the dashboard). It is on when the session is a handoff
+    // OR the viewport is narrow (<= 700 CSS px). The technician's own choice in this browser session (pref 'map' / 'full', the toggle) wins.
+    // Dispatchers, admins, superadmins and console viewers: never (the full dashboard on every screen).
+    function techMapView(session, width) {
+      var s = session || {};
+      if (s.role !== 'field') return false;
+      var p = pref(s.pref);
+      if (p) return p === 'map';
+      if (s.handoff === true) return true;
+      var w = Number(width);
+      return isFinite(w) && w > 0 && w <= NARROW;
+    }
+    // the toggle is offered to technicians only; pressing it stores the opposite of what is shown now
+    function canToggle(session) { return !!session && session.role === 'field'; }
+    function nextPref(on) { return on ? 'full' : 'map'; }
+    // the sheet state: one sheet at a time (null = the map). open switches to a known sheet; close / esc / back always return to the map.
+    function sheetNext(cur, act) {
+      var c = SHEETS.indexOf(cur) >= 0 ? cur : null, a = act || {};
+      if (a.type === 'open') return SHEETS.indexOf(a.kind) >= 0 ? a.kind : c;
+      if (a.type === 'close' || a.type === 'esc' || a.type === 'back') return null;
+      return c;
+    }
+    // a NAP picked in the List sheet: back to the map with its card when it has a marker, else its detail sheet (no coordinates)
+    function afterPick(hasMarker) { return hasMarker ? 'card' : 'detail'; }
+    return { NARROW: NARROW, PREF_KEY: PREF_KEY, MAP_MIN: MAP_MIN, SHEETS: SHEETS.slice(), LABEL: LABEL, SHEET_TITLE: SHEET_TITLE,
+             pref: pref, techMapView: techMapView, canToggle: canToggle, nextPref: nextPref, sheetNext: sheetNext, afterPick: afterPick };
+  })();
+  // ======================================================================================================================
+
+  // ---------- phase 18: the NAP HISTORY in the NAP detail (nap-26 nap.box_history). Pure helpers (tested in nap-phase18.test.mjs) ----------
+  // Every Board role (board, viewer, NAP technician) sees at the top of the NAP detail "Last updated by <who> · <date / time>" and a compact
+  // History list (the last LIMIT events, newest first: kind, short change, who, when). ONE nap.box_history read when the detail opens (cached
+  // 60 s per NAP with NapCore.p16's loader: one request in flight, newest wish wins; a database without nap-26: one probe, then the section
+  // stays hidden). The server sends no account numbers, photos, remark / reason / note text or GPS; the client builds every sentence.
+  var P18 = (function () {
+    var LIMIT = 10, MAX = 20, TTL = 60000, NAMES_MAX = 80, CHANGES_SHOWN = 4;
+    var KINDS = ['audit', 'not_found', 'desk', 'stage_set', 'stage_changed', 'stage_cleared', 'pds_mark', 'pds_release', 'pds_clear'];
+    var LABEL = { audit: 'Field audit', not_found: 'Not found (visit)', desk: 'Desk update', stage_set: 'Stage set', stage_changed: 'Stage changed',
+                  stage_cleared: 'Stage cleared', pds_mark: 'PDS marked', pds_release: 'PDS validated', pds_clear: 'PDS cleared' };
+    var SHORT = {}; SHORT[STATUS.AWT] = 'Active w/ tagging'; SHORT[STATUS.AWO] = 'Active w/o tagging'; SHORT[STATUS.VACANT] = 'Vacant';
+    SHORT[STATUS.RELEASED] = 'Released'; SHORT[STATUS.HILOSS] = 'Hi Loss'; SHORT[STATUS.DEFECTIVE] = 'Defective'; SHORT[STATUS.UNVERIFIED] = 'Unverified';
+    function str(v) { return String(v == null ? '' : v); }
+    function n0(v) { var n = Number(v); return isFinite(n) && n > 0 ? Math.floor(n) : 0; }
+    function label(kind) { return LABEL[str(kind)] || 'Update'; }
+    function status(s) { return SHORT[str(s)] || 'Unverified'; }
+    // 'NOT RFS - Not ready for selling' -> 'NOT RFS'; an unknown code is shown as the code itself (never empty)
+    function stage(code) { var s = P14.stage(code); return s ? s.label.split(' - ')[0] : str(code); }
+    function npPort(e) { return (e.np != null ? 'NP' + n0(e.np) : '') + (e.port != null ? (e.np != null ? ' ' : '') + 'P' + n0(e.port) : ''); }
+    // who: the actor as recorded (team code / dashboard username), plus the technicians a field team typed (bounded)
+    function who(e) {
+      var x = e || {}, by = str(x.by).trim() || 'unknown', nm = str(x.names).replace(/\s+/g, ' ').trim().slice(0, NAMES_MAX);
+      return by + (nm ? ' (' + nm + ')' : '');
+    }
+    // Manila date / time 'YYYY-MM-DD HH:MM' ('' for a bad value)
+    function when(at) { return fmtManila(at); }
+    // the short change of one event (the server only sends what is already stored: counts, old -> new status, stage codes, NP / port)
+    function change(e) {
+      var x = e || {}, k = str(x.kind);
+      if (k === 'audit') {
+        var c = x.counts || {}, parts = [];
+        if (n0(c.free)) parts.push(n0(c.free) + ' Vacant / Released');
+        if (n0(c.active)) parts.push(n0(c.active) + ' Active');
+        if (n0(c.bad)) parts.push(n0(c.bad) + ' Hi Loss / Defective');
+        return npPort(x) + (x.counts ? ' · ' + n0(c.ports) + ' ports read' + (parts.length ? ': ' + parts.join(', ') : '') : '');
+      }
+      if (k === 'not_found') return npPort(x) + ' · could not reach the NAP';
+      if (k === 'desk') {
+        var ch = Array.isArray(x.changes) ? x.changes : [], shown = ch.slice(0, CHANGES_SHOWN).map(function (p) {
+          var to = status(p && p.to), from = p && p.from != null ? status(p.from) : 'Unverified';
+          return 'P' + n0(p && p.port) + ' ' + (from === to ? 'account label updated' : from + ' → ' + to);
+        });
+        return npPort(x) + (shown.length ? ': ' + shown.join('; ') + (ch.length > CHANGES_SHOWN ? '; +' + (ch.length - CHANGES_SHOWN) + ' more' : '') : '');
+      }
+      if (k === 'stage_set') return '→ ' + stage(x.to);
+      if (k === 'stage_changed') return stage(x.from) + ' → ' + stage(x.to);
+      if (k === 'stage_cleared') return stage(x.from) + ' → no stage';
+      if (k === 'pds_mark') return npPort(x) + ' marked PDS';
+      if (k === 'pds_release') return npPort(x) + ' released (PDS mark cleared)';
+      if (k === 'pds_clear') return npPort(x) + ' not PDS (mark cleared)';
+      return '';
+    }
+    function item(e) { var x = e || {}; return { kind: str(x.kind), label: label(x.kind), change: change(x), who: who(x), when: when(x.at) }; }
+    // everything the section shows, as plain text (the dashboard escapes). h = the nap.box_history answer
+    function model(h) {
+      var x = h && typeof h === 'object' && !h.missing ? h : {}, l = x.last_update && typeof x.last_update === 'object' ? x.last_update : null;
+      var items = (Array.isArray(x.events) ? x.events : []).slice(0, MAX).map(item);
+      var m = { has: !!l, lastWho: l ? who(l) : '', lastWhen: l ? when(l.at) : '', lastLabel: l ? label(l.kind) : '', items: items };
+      m.lastText = l ? 'Last updated by ' + m.lastWho + ' · ' + m.lastWhen + ' · ' + m.lastLabel : 'No update recorded yet';
+      return m;
+    }
+    // the request side = NapCore.p16's loader (TTL 60 s, one in flight, newest wins, a missing function = one probe); fetch(id) -> Promise
+    function loader(fetch, o) { var x = o || {}; return P16.loader({ fetch: fetch, ttl: x.ttl || TTL, max: x.max, now: x.now }); }
+    // the RPC arguments (limit clamped like the server: 1 .. 20, default 10)
+    function args(boxId, limit) { var n = Math.floor(Number(limit)); return { p_box_id: boxId, p_limit: isFinite(n) ? Math.max(1, Math.min(MAX, n)) : LIMIT }; }
+    return { LIMIT: LIMIT, MAX: MAX, TTL: TTL, KINDS: KINDS.slice(), LABEL: LABEL, label: label, status: status, stage: stage, who: who, when: when,
+             change: change, item: item, model: model, loader: loader, args: args };
+  })();
+  // ======================================================================================================================
 
   return {
+    p18: P18,
+    // phase 19: the account label rule (nap-27)
+    acct: ACCT,
+    p17: P17,
+    p16: P16,
+    p15: P15,
     p14: P14,
     p12: P12, mapNav: MAPNAV,
     desk: DESK, AUDIT_KINDS: AUDIT_KINDS, AUDIT_KIND_LABEL: AUDIT_KIND_LABEL, AUDIT_PAGE: AUDIT_PAGE, AUDIT_EXPORT_PAGE: AUDIT_EXPORT_PAGE, AUDIT_EXPORT_MAX: AUDIT_EXPORT_MAX,

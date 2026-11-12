@@ -331,9 +331,13 @@
       : C.gpsFlag(far) ? '<span style="color:#d98518">You are more than 50 m (' + Math.round(far) + ' m) from the NAP. You can still submit, but it will go to review.</span>' : '<span style="color:#1c8a4a">You are at the NAP (' + Math.round(far) + ' m).</span>';
   }
   function renderTags() {
-    var h = ''; st.ports.forEach(function (v, i) { if (v === S.AWT) h += '<div style="margin-top:6px"><label class="lbl" for="napT' + i + '">Acct no. on the label of P' + (i + 1) + '</label><input id="napT' + i + '" inputmode="numeric" value="' + esc(st.tags[i] || '') + '" style="width:100%;padding:8px"></div>'; });
+    var h = ''; st.ports.forEach(function (v, i) { if (v === S.AWT) h += '<div style="margin-top:6px"><label class="lbl" for="napT' + i + '">Account label of P' + (i + 1) + ' (13 letters / numbers)</label><input id="napT' + i + '" type="text" inputmode="text" autocapitalize="characters" autocorrect="off" spellcheck="false" autocomplete="off" maxlength="40" placeholder="13 letters / numbers" value="' + esc(st.tags[i] || '') + '" style="width:100%;padding:8px;font-family:monospace;text-transform:uppercase"></div>'; });
     q('napTags').innerHTML = h;
-    q('napTags').querySelectorAll('input').forEach(function (el) { el.oninput = function () { st.tags[+el.id.slice(4)] = el.value; validate(); p14Hints(); }; });
+    q('napTags').querySelectorAll('input').forEach(function (el) {
+      el.oninput = function () { st.tags[+el.id.slice(4)] = el.value; validate(); p14Hints(); };
+      // phase 19: show the label as it will be saved (spaces / dashes out, capitals) once the technician leaves the field
+      el.onchange = function () { if (C.acct) { el.value = C.acct.norm(el.value); st.tags[+el.id.slice(4)] = el.value; validate(); p14Hints(); } };
+    });
     p14Render();   // phase 14: stage / remark / PDS section follows the port statuses
   }
   async function addFiles(files) {
@@ -351,7 +355,8 @@
       }; img.onerror = function () { res(file); }; img.src = URL.createObjectURL(file);
     });
   }
-  function payloadPorts() { return st.ports.map(function (s, i) { return { port: i + 1, status: s, tag_acct: (st.tags[i] || '').trim() || null }; }); }
+  // phase 19: the label is sent normalised (NapCore.acct: 13 letters / numbers, capitals); validateAudit refuses anything else before the save
+  function payloadPorts() { return st.ports.map(function (s, i) { return { port: i + 1, status: s, tag_acct: (C.acct ? C.acct.norm(st.tags[i] || '') : (st.tags[i] || '').trim()) || null }; }); }
   function validate() {
     var ok, err = '';
     if (st.saving) { q('napSave').disabled = true; return false; }
@@ -565,7 +570,7 @@
   // ---------- phase 14 (nap-23): NAP stage, port remarks and PDS marks in the NAP Audit form; the stage chip on the nearby list ----------
   // Rights: nap.my_stage_access (null = a database without nap-23, or no access: every control hidden). The stage is set only on a NAP that
   // has none (a NAP with a stage shows it read-only: only an admin moves it on the dashboard). Remarks: one input per port (port_remark_roles).
-  // PDS: a checkbox per Active (w/ tagging) port; it needs the 13-digit account typed for that port. All of these are SEPARATE calls sent
+  // PDS: a checkbox per Active (w/ tagging) port; it needs the 13-character account label typed for that port. All of these are SEPARATE calls sent
   // AFTER the audit saved (fresh client_ids, NapCore.p14.afterAuditCalls): submit_audit and its payload are unchanged, a failure here never
   // undoes the audit and only shows a notice. Text from the server is escaped (labels / remarks) or set with textContent.
   var p14Rights = C.p14 ? C.p14.rights(null) : null, p14Tok = 0, p14Stages = {};
@@ -629,7 +634,7 @@
             : r.pdsMark && awt ? '<label style="font-size:12px;display:flex;gap:4px;align-items:center;white-space:nowrap"><input type="checkbox" data-p14p="' + i + '"' + (cur.pds[i] ? ' checked' : '') + '>PDS</label>' : '<span></span>') +
           '<span data-p14h="' + i + '" hidden style="grid-column:2/-1;font-size:11px;color:#c2503a"></span>';
       }
-      h += '</div><div style="font-size:11.5px;opacity:.7;margin-top:2px">PDS = the account status in IBAS is PDS (pending / permanent disconnection). Needs the 13-digit account number above. Only an admin can clear it.</div>';
+      h += '</div><div style="font-size:11.5px;opacity:.7;margin-top:2px">PDS = the account status in IBAS is PDS (pending / permanent disconnection). Needs the 13-character account label above. Only an admin can clear it.</div>';
     }
     w.innerHTML = h;
     var sel = q('napP14Stage'); if (sel) sel.onchange = function () { if (!mine.saving) mine.p14.stageNew = sel.value; };
@@ -637,13 +642,13 @@
     w.querySelectorAll('[data-p14p]').forEach(function (el) { el.onchange = function () { if (!mine.saving) { p14Np(mine).pds[+el.getAttribute('data-p14p')] = el.checked; p14Hints(); } }; });
     p14Hints();
   }
-  // a ticked PDS box without a 13-digit account: say so (the box is ignored at send time)
+  // a ticked PDS box without a 13-character label: say so (the box is ignored at send time)
   function p14Hints() {
     var w = q('napP14'); if (!w || !st || !st.p14) return;
     var cur = p14Np(st);
     w.querySelectorAll('[data-p14h]').forEach(function (el) {
       var i = +el.getAttribute('data-p14h'), bad = !!cur.pds[i] && st.ports[i - 1] === S.AWT && !C.p14.acctOk(st.tags[i - 1]);
-      el.textContent = bad ? 'PDS: type the 13-digit account number of P' + i + ' first.' : ''; el.hidden = !bad;
+      el.textContent = bad ? 'PDS: type the 13-character account label of P' + i + ' first.' : ''; el.hidden = !bad;
     });
   }
   // after a SAVED audit (not a not-found visit, not the deactivated-NAP record): the extra calls, one after the other, then one notice
@@ -659,7 +664,9 @@
     var fn = { set_box_stage: 'setBoxStage', set_port_remark: 'setPortRemark', set_port_pds: 'setPortPds' }, okN = 0, bad = [];
     calls.reduce(function (p, c) {
       return p.then(function () { return api[fn[c.rpc]](c.payload); }).then(function () { okN++; }, function (e) {
-        bad.push((c.rpc === 'set_box_stage' ? 'stage' : c.rpc === 'set_port_remark' ? 'remarks' : 'PDS P' + c.payload.port) + ' (' + String(e && e.message || e).replace(/^NAP_[A-Z0-9_]+:\s*/, '') + ')');
+        // phase 19: a database without nap-27 refuses PDS on a label with letters: say so plainly
+        var tg = c.rpc === 'set_port_pds' ? (pds.filter(function (x) { return x.port === c.payload.port; })[0] || {}).tag_acct : null, om = tg && C.acct ? C.acct.olderServer(e, [tg]) : '';
+        bad.push((c.rpc === 'set_box_stage' ? 'stage' : c.rpc === 'set_port_remark' ? 'remarks' : 'PDS P' + c.payload.port) + ' (' + (om || String(e && e.message || e).replace(/^NAP_[A-Z0-9_]+:\s*/, '')) + ')');
       });
     }, Promise.resolve()).then(function () {
       if (cur.p14.stageNew && !bad.some(function (b) { return b.indexOf('stage') === 0; })) p14Stages[cur.box.box_id] = cur.p14.stageNew;
