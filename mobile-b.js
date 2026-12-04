@@ -806,13 +806,27 @@
     async function afterLogin(email, fresh){
       myTeam = teamFromEmail(email);
       let must=false;
+      // ROLE FALLBACK (owner 2026-12-04): kapag nag-fail/nag-timeout ang role fetch, HUWAG
+      // basta mag-default sa technician — ang SA account ay napupunta noon sa SLI flow at
+      // hinihingan ng shift/crew info ("nag-cross ang account"). Ayos: (1) cached na huling
+      // kumpirmadong role bawat account, (2) pattern ng account code bilang panghuling sandigan.
+      const roleGuess=u=>{ u=String(u||'').toUpperCase();
+        if(/^AHBA_SA/.test(u)) return 'sales_agent';
+        if(/^AHBA_QAS/.test(u)) return 'qa_inspector';
+        if(/^AHBA_SG/.test(u)) return 'security';
+        return 'technician'; };
+      let roleKnown=false;
       try{
         const {data}=await sb.from('technicians').select('must_change,role,display_name').eq('username',myTeam).maybeSingle();
         must = !!(data && data.must_change);
-        myRole = (data && data.role) || 'technician';
+        if(data && data.role){ myRole=data.role; roleKnown=true; try{ localStorage.setItem('ahba_role_'+myTeam, data.role); }catch(_e){} }
         myName = (data && data.display_name) || '';
         sb.from('technicians').update({last_login:new Date().toISOString(), updated_at:new Date().toISOString()}).eq('username',myTeam).then(()=>{});
       }catch(e){}
+      if(!roleKnown){
+        let cached=''; try{ cached=localStorage.getItem('ahba_role_'+myTeam)||''; }catch(_e){}
+        myRole = cached || roleGuess(myTeam);
+      }
       if(must){ pwForced = true; openPw(true); return; }
       await enterFlow(fresh);
     }
