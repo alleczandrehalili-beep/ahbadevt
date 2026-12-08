@@ -4,7 +4,7 @@
     const sb = window.supabase.createClient(SUPA_URL, SUPA_KEY);
 
     // ---- App version stamp + auto "new version" nudge (kills stale-cache confusion after deploy) ----
-    const APP_VERSION = '2026-12-04.1';
+    const APP_VERSION = '2026-12-08.1';
     function _stampVersion(){ try{ const m=document.getElementById('menuPop'); if(m && !document.getElementById('appVerStamp')){ const d=document.createElement('div'); d.id='appVerStamp'; d.textContent='v'+APP_VERSION; d.style.cssText='font:600 9px system-ui;color:#8a9894;padding:8px 12px;text-align:center;border-top:1px solid #eee'; m.appendChild(d); } }catch(e){} }
     function _showVerNudge(){
       if(document.getElementById('verNudge')) return;
@@ -78,7 +78,8 @@
       'ACTIVATION SCREENSHOT W/ PORT ASSIGNED',                             // QAP22
       'ACCOUNT LOOKUP SCREENSHOT - REGISTERED PORT',                        // QAP23
       'ACCOUNT LOOKUP SCREENSHOT - UPLOADED PHOTO',                         // QAP24
-      'SUBS LOCATION W/ MAPS.ME'                                            // QAP25
+      'SUBS LOCATION W/ MAPS.ME',                                           // QAP25
+      'PHOTO OF TECHNICIAN W/ OR W/O SUBS'                                  // QAP26 (owner 2026-12-08)
     ];
     // Lumang 15-photo list (v1) — gamit pa rin ng mga JO na na-load bago ang cutoff
     const PHOTO_LABELS_V1 = [
@@ -98,7 +99,9 @@
       'HOUSE BRACKET / CABLE ATTACHMENT POINT',
       'LAST POLE / MID-SPAN INSTALLATION POINT'
     ];
-    const PHOTO_V2_CUTOFF = '2026-11-21';   // load_date ≥ dito = 25-photo checklist
+    const PHOTO_V2_CUTOFF = '2026-11-21';   // load_date ≥ dito = 25-photo (v2) checklist
+    const PHOTO_LABELS_V2 = PHOTO_LABELS.slice(0,25);   // 25-list ng mga load mula Nov 21 hanggang Dec 8
+    const PHOTO_V3_CUTOFF = '2026-12-09';   // load_date ≥ dito = 26-photo checklist (+ Technician photo)
     // Legacy label alias: ang dating "GUI SCREENSHOT" uploads ay bilang pa rin sa
     // bagong "ONU SCREENSHOT" slot (parehong photo ito, pangalan lang ang nagbago).
     const PHOTO_LABEL_ALIAS = { 'OPTICAL POWER READING - GUI SCREENSHOT': 'OPTICAL POWER READING - ONU SCREENSHOT' };

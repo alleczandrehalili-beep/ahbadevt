@@ -73,7 +73,9 @@
     const photoLabelsFor = job => {
       if(job && PHOTO_LABELS_BY_TYPE[job.load_type]) return PHOTO_LABELS_BY_TYPE[job.load_type];
       const ld=job&&job.load_date?String(job.load_date).slice(0,10):'';
-      return (ld && ld<PHOTO_V2_CUTOFF) ? PHOTO_LABELS_V1 : PHOTO_LABELS;
+      if(ld && ld<PHOTO_V2_CUTOFF) return PHOTO_LABELS_V1;
+      if(ld && ld<PHOTO_V3_CUTOFF) return PHOTO_LABELS_V2;
+      return PHOTO_LABELS;
     };
     const photosReqFor = job => photoLabelsFor(job).length;
     const relaxedPay = job => !!(job&&PHOTO_LABELS_BY_TYPE[job.load_type]);   // Transfer/IPTV: optional ang payment
