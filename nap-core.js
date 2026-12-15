@@ -347,14 +347,14 @@
     "One row = one NAP box (the physical box, as in the Converge POI list). The red column (stencil) is the key: never change it.",
     "Master columns (blue, editable, imported back): stencil, barangay, district, dwelling, street, olt, lat, lng, converge_available, active.",
     "Computed columns (grey, read-only, IGNORED when this file is imported back): geo_source (seed | audit | manual), geo_updated_at, np_numbers,",
-    "  total_ports (8 per NAP number), status (installable | full | issue | stale | unverified | inactive), checked_ports, free_ports (fresh Vacant/Released only),",
-    "  bad_ports (Hi Loss/Defective), age_days (days since the newest check), last_audit_at and last_audit_team (the newest real audit: not-found visits",
+    "  total_ports (8 per NAP number), status (installable | full | issue | stale | unverified | inactive), checked_ports, free_ports (fresh Vacant only: a stored Released port counts as Vacant; never a PDS port),",
+    "  bad_ports (Hi-Loss Port / Defective Port), age_days (days since the newest check), last_audit_at and last_audit_team (the newest real audit: not-found visits",
     "  are skipped, so both are empty for a box that was only ever reported not found),",
     "  port_remarks (the port remarks of the box, read-only: 'NP6 P1: text; NP7 P5: text', every NAP number, by NAP number then port; empty when",
     "  the box has none; cut at 2,000 characters, ending with an ellipsis. Remarks are written in the NAP detail, never by an import),",
     "  stage (the NAP stage, read-only: FOR NAP AUDIT - No Tagging | FULL NAP - all ports with thermal tagging | NOT RFS - Not ready for selling |",
     "  FOR REHAB/FOR REPAIR - with defective pigtail - hi loss; empty = no stage. NOT RFS and FOR REHAB/FOR REPAIR are never installable),",
-    "  pds_ports (ports marked PDS: pending / permanent disconnection in IBAS; such a port is never counted free until an admin clears it).",
+    "  pds_ports (ports with a PDS status: PDS - For Tracing or PDS - Deleted in ACL, IBAS pending / permanent disconnection; never counted free until an admin sets the port Vacant).",
     "",
     "TO UPDATE BOXES: edit the blue columns, save as .xlsx or .csv, then NAP Master > Import > preview > Apply. Up to 5,000 rows per import file,",
     "  so import one barangay (or a 5,000-row part of the whole-QC file) at a time.",
@@ -705,10 +705,10 @@
   function handoffMsLeft(exp, now) { return Number(exp) * 1000 - (now == null ? Date.now() : Number(now)); }
 
   // ---------- Audits tab filters + filtered export (phase 10; server: nap.list_audits, nap-19, same caps and messages) ----------
-  // chips: '' All, flagged GPS flag, not_found Not found, awo Active w/o tagging, deact NAP deactivated, desk Desk update (phase 11:
+  // chips: '' All, flagged GPS flag, not_found Not found, awo Occupied - w/o Tagging (phase 21 label; stored Active (w/o tagging)), deact NAP deactivated, desk Desk update (phase 11:
   // audits.source = 'desk'; none before nap-20) (the server also accepts 'reviewed')
   var AUDIT_KINDS = ['', 'flagged', 'not_found', 'reviewed', 'awo', 'deact', 'desk'];
-  var AUDIT_KIND_LABEL = { flagged: 'GPS flag', not_found: 'Not found', reviewed: 'Reviewed', awo: 'Active w/o tagging', deact: 'NAP deactivated', desk: 'Desk update' };
+  var AUDIT_KIND_LABEL = { flagged: 'GPS flag', not_found: 'Not found', reviewed: 'Reviewed', awo: 'Occupied - w/o Tagging', deact: 'NAP deactivated', desk: 'Desk update' };
   var AUDIT_PAGE = 200, AUDIT_EXPORT_PAGE = 1000, AUDIT_EXPORT_MAX = 50000, AUDIT_STREET_MIN = 3, AUDIT_Q_MIN = 2;
   var AUDIT_MAXLEN = { district: 40, barangay: 100, street: 100, q: 80 };
   function auditFilterDefaults() { return { kind: '', district: '', barangay: '', street: '', from: '', to: '', q: '' }; }
@@ -1007,7 +1007,8 @@
       out.push(pv.from.stencil + ' is then deactivated ("Merged into ' + pv.to.stencil + '") and keeps its stencil for the history.');
       return out;
     }
-    var BLOCKED = { same_box: 'Pick two different NAPs.', target_inactive: 'The target NAP is deactivated: merge into an active NAP.', source_already_merged: 'This NAP was already merged into another NAP.' };
+    var BLOCKED = { same_box: 'Pick two different NAPs.', target_inactive: 'The target NAP is deactivated: merge into an active NAP.', source_already_merged: 'This NAP was already merged into another NAP.',
+                    source_inactive: 'This NAP is deactivated: only an admin can merge it.' };
     function mergeBlocked(pv) { return ((pv && pv.blocked) || []).map(function (k) { return BLOCKED[k] || k; }); }
     // errors the server sends, in one sentence for the screens (NAP_ codes stripped elsewhere)
     return { REMARK_MAX: REMARK_MAX, REASON_MIN: REASON_MIN, REASON_MAX: REASON_MAX, QC: QC, BANDS: BANDS,
@@ -1300,7 +1301,7 @@
     function portsError(f) {
       var x = f || {}, q = str(x.q).trim();
       if (x.stage && !filterOk(x.stage)) return 'Unknown stage filter.';
-      if (x.status && PORT_STATUS_FILTERS.indexOf(x.status) < 0) return 'Unknown port status.';
+      if (x.status && PORT_STATUS_FILTERS.indexOf(x.status) < 0 && !P21.FILTERS.some(function (f) { return f.code === x.status; })) return 'Unknown port status.';
       if (q.length > 80) return 'The search text has at most 80 characters.';
       if (q && ACCT.query(q) == null && q.replace(/\s+/g, '').length < 2) return 'Type at least 2 characters of the stencil, or a 13-character account label.';
       return '';
@@ -1324,7 +1325,8 @@
       if (x.district) out.push('District ' + x.district);
       if (x.barangay) out.push(x.barangay);
       if (x.stage) out.push(x.stage === 'any' ? 'with a stage' : x.stage === 'none' ? 'without a stage' : 'Stage: ' + label(x.stage));
-      if (x.status) out.push(x.status);
+      // phase 21: a status code / a stored value is shown with the label the screens use
+      if (x.status) { var fl = P21.FILTERS.filter(function (f) { return f.code === x.status; })[0]; out.push(fl ? fl.label : P21.label(x.status)); }
       if (str(x.q).trim()) out.push((ACCT.query(x.q) != null ? 'account ' : 'stencil contains ') + '"' + str(x.q).trim() + '"');
       return out.length ? out.join(' · ') : 'All ports';
     }
@@ -1441,9 +1443,10 @@
     var DELAY = 250, TTL = 60000, CACHE_MAX = 200, HIDE_GRACE = 220, BOARD = ['dispatcher', 'admin', 'superadmin'];
     var CODES = { T: STATUS.AWT, A: STATUS.AWO, V: STATUS.VACANT, R: STATUS.RELEASED, H: STATUS.HILOSS, D: STATUS.DEFECTIVE, U: STATUS.UNVERIFIED };
     // the port breakdown, in the order the card lists it (key = nap.box_card counts key)
-    var BREAK = [{ key: 'awt', code: 'T', label: 'Active w/ tagging', short: 'Act+T' }, { key: 'awo', code: 'A', label: 'Active w/o tagging', short: 'Act' },
-                 { key: 'vacant', code: 'V', label: 'Vacant', short: 'Vac' }, { key: 'released', code: 'R', label: 'Released', short: 'Rel' },
-                 { key: 'hiloss', code: 'H', label: 'Hi Loss', short: 'Hi' }, { key: 'defective', code: 'D', label: 'Defective', short: 'Def' },
+    // (phase 21: the labels the screens show; the stored counts keep their keys, Released is counted with Vacant by NapCore.p21.breakdown)
+    var BREAK = [{ key: 'awt', code: 'T', label: 'Occupied - w/ Tagging', short: 'Occ+T' }, { key: 'awo', code: 'A', label: 'Occupied - w/o Tagging', short: 'Occ' },
+                 { key: 'vacant', code: 'V', label: 'Vacant', short: 'Vac' }, { key: 'released', code: 'R', label: 'Vacant (stored Released)', short: 'Vac' },
+                 { key: 'hiloss', code: 'H', label: 'Hi-Loss Port', short: 'HiL' }, { key: 'defective', code: 'D', label: 'Defective Port', short: 'Def' },
                  { key: 'unverified', code: 'U', label: 'Unverified', short: '?' }];
     var KIND = { installable: 'Installable', full: 'Full', issue: 'Issue', stale: 'Stale', unverified: 'Unverified' };
     var REASONS = ['stage_blocks', 'unverified', 'installable', 'full', 'pds_only', 'stale', 'issue', 'no_free'];
@@ -1474,21 +1477,24 @@
         case 'stage_blocks': return 'Not installable: stage ' + (stageShort(b.stage) || 'blocks installs');
         case 'full': return 'Full: all ' + total + ' ports active';
         case 'unverified': return 'Not installable: never checked (' + plural(total, 'port') + ' unverified)';
-        case 'pds_only': return 'Not installable: the free port' + (n0(c.pds) === 1 ? ' is' : 's are') + ' marked PDS';
+        case 'pds_only': return 'Not installable: the free port' + (n0(c.pds) === 1 ? ' is' : 's are') + ' PDS (PDS - For Tracing / Deleted in ACL)';
         case 'stale': return 'Stale: last check ' + (b.age_days == null ? 'too long ago' : plural(n0(b.age_days), 'day') + ' ago');
-        case 'issue': return 'Not installable: ' + plural(n0(b.bad), 'Hi Loss / Defective port') + ', no fresh free port';
+        case 'issue': return 'Not installable: ' + plural(n0(b.bad), 'Hi-Loss / Defective port') + ', no fresh free port';
         case 'no_free': return 'Not installable: no fresh free port (' + n0(b.checked) + ' of ' + total + ' ports checked)';
         default: return '';
       }
     }
     function reasonOk(code) { return code === 'installable'; }
-    // per NAP number: 8 dots {port, code, status, pds, title}; nps = nap.box_card nps [{np, s, pds}]
-    function grid(nps) {
+    // per NAP number: 8 dots {port, code, status, pds, type, label, title}; nps = nap.box_card nps [{np, s, pds}]; types = NapCore.p21.cardTypes
+    // (phase 21: the shown status; a PDS port shows its PDS status, Released shows as Vacant)
+    function grid(nps, types) {
+      var ty = types || {};
       return (Array.isArray(nps) ? nps : []).slice(0, 32).map(function (r) {
-        var s = str(r && r.s), p = str(r && r.pds), np = n0(r && r.np), dots = [];
+        var s = str(r && r.s), p = str(r && r.pds), np = n0(r && r.np), t = str(ty[np]), dots = [];
         for (var i = 0; i < 8; i++) {
           var code = Object.prototype.hasOwnProperty.call(CODES, s.charAt(i)) ? s.charAt(i) : 'U', pds = p.charAt(i) === '1';
-          dots.push({ port: i + 1, code: code, status: CODES[code], pds: pds, title: 'NP' + np + ' P' + (i + 1) + ': ' + CODES[code] + (pds ? ' (PDS)' : '') });
+          var type = pds ? (P21.typeDigit(t.charAt(i)) || 'FOR_TRACING') : null, lbl = P21.label(CODES[code], type);
+          dots.push({ port: i + 1, code: code, status: CODES[code], pds: pds, type: type, label: lbl, title: 'NP' + np + ' P' + (i + 1) + ': ' + lbl });
         }
         return { np: np, dots: dots };
       });
@@ -1521,14 +1527,15 @@
         second: stage ? (KIND[kind] || kind) : '', kind: kind,
         reason: reason, reasonText: reasonText(reason, x), installable: reasonOk(reason),
         stats: [{ key: 'free', label: 'Free', n: n0(x.free), hint: 'fresh free ports' }, { key: 'checked', label: 'Checked', n: n0(x.checked), of: n0(x.total) },
-                { key: 'bad', label: 'Hi Loss / Def', n: n0(x.bad) }],
+                { key: 'bad', label: 'Hi-Loss / Def', n: n0(x.bad) }],
         loaded: !!c, full: null, grid: [], last: lastText(c ? c.last : undefined, b), dispatch: null, geo: null
       };
       if (c) {
         var k = c.counts || {};
         m.stats.push({ key: 'pds', label: 'PDS', n: n0(k.pds) }, { key: 'remarks', label: 'Remarks', n: n0(k.remarks) }, { key: 'unverified', label: 'Unverified', n: n0(k.unverified) });
         m.full = breakdown(k);
-        m.grid = grid(c.nps);
+        m.ports = P21.breakdown(c);   // phase 21: the seven shown statuses (+ Unverified)
+        m.grid = grid(c.nps, P21.cardTypes(c));
         m.geo = geoText(c.geo_source, c.has_coords);
         if (r.board && c.dispatch_visible === true) m.dispatch = dispatchText(c.dispatch);
       }
@@ -1655,8 +1662,10 @@
     var KINDS = ['audit', 'not_found', 'desk', 'stage_set', 'stage_changed', 'stage_cleared', 'pds_mark', 'pds_release', 'pds_clear'];
     var LABEL = { audit: 'Field audit', not_found: 'Not found (visit)', desk: 'Desk update', stage_set: 'Stage set', stage_changed: 'Stage changed',
                   stage_cleared: 'Stage cleared', pds_mark: 'PDS marked', pds_release: 'PDS validated', pds_clear: 'PDS cleared' };
-    var SHORT = {}; SHORT[STATUS.AWT] = 'Active w/ tagging'; SHORT[STATUS.AWO] = 'Active w/o tagging'; SHORT[STATUS.VACANT] = 'Vacant';
-    SHORT[STATUS.RELEASED] = 'Released'; SHORT[STATUS.HILOSS] = 'Hi Loss'; SHORT[STATUS.DEFECTIVE] = 'Defective'; SHORT[STATUS.UNVERIFIED] = 'Unverified';
+    // (phase 21: the labels the screens show; Released = Vacant)
+    var SHORT = {}; SHORT[STATUS.AWT] = 'Occupied - w/ Tagging'; SHORT[STATUS.AWO] = 'Occupied - w/o Tagging'; SHORT[STATUS.VACANT] = 'Vacant';
+    SHORT[STATUS.RELEASED] = 'Vacant'; SHORT[STATUS.HILOSS] = 'Hi-Loss Port'; SHORT[STATUS.DEFECTIVE] = 'Defective Port'; SHORT[STATUS.UNVERIFIED] = 'Unverified';
+    var PDSL = { FOR_TRACING: 'PDS - For Tracing', DELETED_ACL: 'PDS - Deleted in ACL' };
     function str(v) { return String(v == null ? '' : v); }
     function n0(v) { var n = Number(v); return isFinite(n) && n > 0 ? Math.floor(n) : 0; }
     function label(kind) { return LABEL[str(kind)] || 'Update'; }
@@ -1676,25 +1685,30 @@
       var x = e || {}, k = str(x.kind);
       if (k === 'audit') {
         var c = x.counts || {}, parts = [];
-        if (n0(c.free)) parts.push(n0(c.free) + ' Vacant / Released');
-        if (n0(c.active)) parts.push(n0(c.active) + ' Active');
-        if (n0(c.bad)) parts.push(n0(c.bad) + ' Hi Loss / Defective');
+        if (n0(c.free)) parts.push(n0(c.free) + ' Vacant');
+        if (n0(c.active)) parts.push(n0(c.active) + ' Occupied');
+        if (n0(c.pds)) parts.push(n0(c.pds) + ' PDS');
+        if (n0(c.bad)) parts.push(n0(c.bad) + ' Hi-Loss / Defective');
         return npPort(x) + (x.counts ? ' · ' + n0(c.ports) + ' ports read' + (parts.length ? ': ' + parts.join(', ') : '') : '');
       }
       if (k === 'not_found') return npPort(x) + ' · could not reach the NAP';
       if (k === 'desk') {
         var ch = Array.isArray(x.changes) ? x.changes : [], shown = ch.slice(0, CHANGES_SHOWN).map(function (p) {
-          var to = status(p && p.to), from = p && p.from != null ? status(p.from) : 'Unverified';
-          return 'P' + n0(p && p.port) + ' ' + (from === to ? 'account label updated' : from + ' → ' + to);
+          // phase 21: pds / old_pds = the PDS status this update set / replaced (only when the PDS state changed)
+          var to = p && PDSL[p.pds] ? PDSL[p.pds] : status(p && p.to), from = p && PDSL[p.old_pds] ? PDSL[p.old_pds] : p && p.from != null ? status(p.from) : 'Unverified';
+          // phase 21: Vacant and Released both show as Vacant: a change between them says so instead of "account label updated"
+          var raw = p && p.from != null && p.to != null && str(p.from) !== str(p.to) && !p.pds && !p.old_pds;
+          return 'P' + n0(p && p.port) + ' ' + (from === to ? (raw ? to + ' (stored ' + str(p.from) + ' → ' + str(p.to) + ')' : 'account label updated') : from + ' → ' + to);
         });
         return npPort(x) + (shown.length ? ': ' + shown.join('; ') + (ch.length > CHANGES_SHOWN ? '; +' + (ch.length - CHANGES_SHOWN) + ' more' : '') : '');
       }
       if (k === 'stage_set') return '→ ' + stage(x.to);
       if (k === 'stage_changed') return stage(x.from) + ' → ' + stage(x.to);
       if (k === 'stage_cleared') return stage(x.from) + ' → no stage';
-      if (k === 'pds_mark') return npPort(x) + ' marked PDS';
-      if (k === 'pds_release') return npPort(x) + ' released (PDS mark cleared)';
-      if (k === 'pds_clear') return npPort(x) + ' not PDS (mark cleared)';
+      // phase 21: from / to = the PDS type (a mark made before phase 21 has none: "marked PDS")
+      if (k === 'pds_mark') return npPort(x) + (PDSL[x.from] && PDSL[x.to] ? ' ' + PDSL[x.from] + ' → ' + PDSL[x.to] : PDSL[x.to] ? ' set to ' + PDSL[x.to] : ' marked PDS');
+      if (k === 'pds_release') return npPort(x) + ' set Vacant (' + (PDSL[x.from] || 'PDS') + ' cleared)';
+      if (k === 'pds_clear') return npPort(x) + ' not PDS (' + (PDSL[x.from] || 'mark') + ' cleared)';
       return '';
     }
     function item(e) { var x = e || {}; return { kind: str(x.kind), label: label(x.kind), change: change(x), who: who(x), when: when(x.at) }; }
@@ -1714,8 +1728,200 @@
              change: change, item: item, model: model, loader: loader, args: args };
   })();
   // ======================================================================================================================
+  // ---------- phase 20: who may MERGE / DELETE / RESTORE a NAP (nap-28: nap.my_merge_access + the setting merge_roles) ----------
+  // The server is the real guard; this only decides which controls the dashboard shows. Merge = what the database answers (my_merge_access:
+  // admin / super always; the dispatcher and the GC technicians while merge_roles allows it), never a viewer or a session handed over from the
+  // phone. A database without nap-28 (acc.missing) or no answer yet (acc null): the phase 12 rule, merge = admin / super only. Delete = the
+  // dispatcher / admin / super (never a technician); Restore = admin / super (unchanged phase 15 rules; a server answer can only narrow them).
+  var P20 = (function () {
+    var BOARD = ['dispatcher', 'admin', 'superadmin'], ADMIN = ['admin', 'superadmin'], MERGERS = ['dispatcher', 'admin', 'superadmin', 'field'];
+    var OLDER_MSG = 'Merge: the database is not updated yet for merges by technicians and the dispatcher (phase 20). Ask the owner; an admin can still merge.';
+    function str(v) { return String(v == null ? '' : v); }
+    function answer(acc) { return acc && typeof acc === 'object' && !Array.isArray(acc) && !acc.missing ? acc : null; }
+    // role = the dashboard role (NapCore.dashAccess), handoff = a session handed over from the phone, acc = the my_merge_access answer
+    function rights(role, handoff, acc) {
+      var r = str(role), ok = !handoff, a = answer(acc);
+      var merge = ok && (a ? a.merge === true && MERGERS.indexOf(r) >= 0 : ADMIN.indexOf(r) >= 0);
+      var del = ok && BOARD.indexOf(r) >= 0 && !(a && a.delete === false);
+      var restore = ok && ADMIN.indexOf(r) >= 0 && !(a && a.restore === false);
+      var older = ok && !!(acc && typeof acc === 'object' && acc.missing) && (r === 'dispatcher' || r === 'field');
+      return { merge: merge, del: del, restore: restore, older: older };
+    }
+    // the line under the merge confirmation: who will be recorded
+    function whoLine(name) { var n = str(name).trim(); return 'The merge is recorded with your account' + (n ? ' (' + n + ')' : '') + ', the date and time and the reason.'; }
+    // the server's merge refusals, readable (the NAP_ code stripped by the caller's msgOf)
+    function errorText(e) {
+      var m = str(e && typeof e === 'object' ? e.message : e).replace(/^NAP_[A-Z_]+:\s*/, '');
+      if (/^only an admin can merge NAPs/.test(m)) return 'Only an admin can merge NAPs now (setting merge_roles).';
+      if (/^only the dispatcher or an admin can merge NAPs/.test(m)) return 'Only the dispatcher or an admin can merge NAPs now (setting merge_roles).';
+      if (/^both NAPs must be active/.test(m)) return 'Both NAPs must be active: one of them was deleted, merged or deactivated meanwhile.';
+      return m || 'Unknown error';
+    }
+    return { OLDER_MSG: OLDER_MSG, rights: rights, whoLine: whoLine, errorText: errorText };
+  })();
+  // ======================================================================================================================
+  // ---------- phase 21: the SEVEN PORT STATUSES the screens show (nap-29). Self-contained; exported as NapCore.p21 ----------
+  // Owner request 2026-12-15: the port status choices are exactly, in this order: Occupied - w/ Tagging, Occupied - w/o Tagging, PDS - For
+  // Tracing, PDS - Deleted in ACL, Vacant, Hi-Loss Port, Defective Port. The database keeps its stored values (Active (w/ tagging), Active
+  // (w/o tagging), Vacant, Released, Hi Loss, Defective); a stored Released port is SHOWN as Vacant and stays free (no data rewritten).
+  // A PDS status = the phase 14 PDS mark (ports.pds) + its TYPE (ports.pds_type: FOR_TRACING | DELETED_ACL; a mark without a type = For
+  // Tracing); a PDS mark wins over the stored status everywhere it is shown, and a PDS port is never free. The account label: required for
+  // Occupied - w/ Tagging, optional for both PDS statuses (kept when known), none otherwise. Choosing a PDS status (desk update, NAP Audit)
+  // is enough: the server marks the port. Leaving PDS stays admin only (desk update: leave_pds); without it a PDS port keeps its mark.
+  var P21 = (function () {
+    var L = { OCC_T: 'Occupied - w/ Tagging', OCC_N: 'Occupied - w/o Tagging', PDS_T: 'PDS - For Tracing', PDS_A: 'PDS - Deleted in ACL',
+              VACANT: 'Vacant', HILOSS: 'Hi-Loss Port', DEFECTIVE: 'Defective Port', UNVERIFIED: 'Unverified' };
+    var CHOICES = [L.OCC_T, L.OCC_N, L.PDS_T, L.PDS_A, L.VACANT, L.HILOSS, L.DEFECTIVE];
+    var TYPES = { FOR_TRACING: L.PDS_T, DELETED_ACL: L.PDS_A };
+    var TYPE_OF = {}; TYPE_OF[L.PDS_T] = 'FOR_TRACING'; TYPE_OF[L.PDS_A] = 'DELETED_ACL';
+    var STORED = {}; STORED[L.OCC_T] = STATUS.AWT; STORED[L.OCC_N] = STATUS.AWO; STORED[L.VACANT] = STATUS.VACANT; STORED[L.HILOSS] = STATUS.HILOSS; STORED[L.DEFECTIVE] = STATUS.DEFECTIVE;
+    var FROM = {}; FROM[STATUS.AWT] = L.OCC_T; FROM[STATUS.AWO] = L.OCC_N; FROM[STATUS.VACANT] = L.VACANT; FROM[STATUS.RELEASED] = L.VACANT;
+    FROM[STATUS.HILOSS] = L.HILOSS; FROM[STATUS.DEFECTIVE] = L.DEFECTIVE; FROM[STATUS.UNVERIFIED] = L.UNVERIFIED;
+    // short text in the port grids, CSS class suffix (dashboard .s-*), the phone's two-line radio header, the Ports-tab filter code (nap.list_ports)
+    var SHORT = {}, CLS = {}, PHONE = {}, CODE = {};
+    [[L.OCC_T, 'Occ+T', 'ActT', 'Occ.\nw/ tag', 'OCC_TAG'], [L.OCC_N, 'Occ', 'ActN', 'Occ.\nw/o tag', 'OCC_NOTAG'], [L.PDS_T, 'PDS-T', 'PdsT', 'PDS\ntracing', 'PDS_TRACING'],
+     [L.PDS_A, 'PDS-A', 'PdsA', 'PDS\nACL', 'PDS_ACL'], [L.VACANT, 'Vac', 'Vacant', 'Vacant', 'VACANT_ANY'], [L.HILOSS, 'HiL', 'Hi', 'Hi-Loss', 'HILOSS'],
+     [L.DEFECTIVE, 'Def', 'Defective', 'Defec-\ntive', 'DEFECTIVE'], [L.UNVERIFIED, '?', 'Unverified', '?', 'Unverified']].forEach(function (r) {
+      SHORT[r[0]] = r[1]; CLS[r[0]] = r[2]; PHONE[r[0]] = r[3]; CODE[r[0]] = r[4];
+    });
+    var FILTERS = CHOICES.concat([L.UNVERIFIED]).map(function (l) { return { code: CODE[l], label: l }; });
+    var OLDER_MSG = 'The PDS statuses need the database update (phase 21). Ask the system owner; the other statuses work.';
+    function str(v) { return String(v == null ? '' : v); }
+    // the PDS type of a port row {pds, pds_type} (null = not PDS; a mark without a type = FOR_TRACING)
+    function typeOf(row) { var r = row || {}; return r.pds === true ? (r.pds_type === 'DELETED_ACL' ? 'DELETED_ACL' : 'FOR_TRACING') : null; }
+    // the shown status of a stored status (+ PDS type): Released = Vacant; a PDS type wins; anything unknown is shown as it is
+    function label(status, type) {
+      if (type) return TYPES[type] || L.PDS_T;
+      return Object.prototype.hasOwnProperty.call(FROM, str(status)) ? FROM[str(status)] : (str(status) || L.UNVERIFIED);
+    }
+    function ofRow(row) { var r = row || {}; return label(r.status, typeOf(r)); }
+    function isChoice(l) { return CHOICES.indexOf(str(l)) >= 0; }
+    function isPds(l) { return l === L.PDS_T || l === L.PDS_A; }
+    function pdsType(l) { return TYPE_OF[str(l)] || null; }
+    function isFree(l) { return l === L.VACANT; }
+    function short(l) { return SHORT[str(l)] || '?'; }
+    function cls(l) { return CLS[str(l)] || 'Unverified'; }
+    function phone(l) { return PHONE[str(l)] || str(l); }
+    function code(l) { return CODE[str(l)] || ''; }
+    // the account label: 'required' | 'optional' | 'none'
+    function acctRule(l) { return l === L.OCC_T ? 'required' : isPds(l) ? 'optional' : 'none'; }
+    // '' when the choice + label are fine, else the message
+    function portError(l, tag) {
+      if (!isChoice(l)) return 'Choose a status.';
+      var rule = acctRule(l);
+      if (rule === 'required') return ACCT.error(tag);
+      if (rule === 'optional') return ACCT.norm(tag) ? ACCT.error(tag) : '';
+      return '';
+    }
+    // one port item as the server takes it: a PDS status is sent as itself (the server maps it; an older server refuses it), every other
+    // status as its stored value; the label normalised when the status takes one
+    function send(port, l, tag) {
+      var rule = acctRule(l), t = rule === 'none' ? '' : ACCT.norm(tag);
+      return { port: Number(port), status: isPds(l) ? l : (STORED[l] || l), tag_acct: t ? t : null };
+    }
+    // what this session may do with PDS (nap.my_stage_access; pds_types = the database has phase 21)
+    function rights(acc) {
+      var a = acc && typeof acc === 'object' ? acc : {};
+      return { types: a.pds_types === true, mark: a.pds_mark === true, clear: a.pds_clear === true };
+    }
+    // one choice of the status list: {disabled, note}. cur = the port's shown status now (null = new reading)
+    function choice(l, cur, r) {
+      var rr = r || {};
+      if (isPds(l) && !rr.types) return { disabled: true, note: 'database update pending' };
+      if (isPds(l) && !rr.mark) return { disabled: true, note: 'no PDS right' };
+      if (!isPds(l) && isPds(cur) && !rr.clear) return { disabled: true, note: 'admin only: port is PDS' };
+      return { disabled: false, note: '' };
+    }
+    // ---------- desk update (dashboard) ----------
+    // current: the port rows of ONE NAP number [{port, status, tag_acct, pds, pds_type}]; edits: {port: {label, tag_acct}}.
+    // The ports that change, P1..P8 order: [{port, label, status, tag_acct, leave_pds}] (status / tag_acct = what is sent). A shown status
+    // that is the same as now (Released shown as Vacant included) with the same label is NOT sent: nothing is rewritten.
+    function deskDiff(current, edits) {
+      var cur = {}; (current || []).forEach(function (p) { cur[Number(p.port)] = p; });
+      var out = [];
+      Object.keys(edits || {}).map(Number).filter(function (n) { return Number.isInteger(n) && n >= 1 && n <= 8; }).sort(function (a, b) { return a - b; }).forEach(function (n) {
+        var e = edits[n]; if (!e || !e.label) return;
+        var was = cur[n], wl = was ? ofRow(was) : null, s = send(n, e.label, e.tag_acct);
+        var wtag = was && was.tag_acct ? ACCT.key(was.tag_acct) : '', ntag = s.tag_acct ? ACCT.key(s.tag_acct) : '';
+        if (was && wl === e.label && (acctRule(e.label) === 'none' || wtag === ntag)) return;
+        out.push({ port: n, label: e.label, status: s.status, tag_acct: s.tag_acct, leave_pds: isPds(wl) && !isPds(e.label) });
+      });
+      return out;
+    }
+    // {ok, errors: {port: message}, reason, changed, nothing}; r = rights(...)
+    function deskValidate(current, edits, reason, r) {
+      var changed = deskDiff(current, edits), errors = {}, any = false, rr = r || {};
+      changed.forEach(function (p) {
+        var m = portError(p.label, (edits[p.port] || {}).tag_acct);
+        if (!m && isPds(p.label) && !rr.types) m = OLDER_MSG;
+        if (!m && isPds(p.label) && !rr.mark) m = 'You cannot set PDS statuses.';
+        if (!m && p.leave_pds && !rr.clear) m = 'This port is PDS: only an admin takes it out of PDS (after checking IBAS / Blacklisting).';
+        if (m) { errors[p.port] = m; any = true; }
+      });
+      var rm = DESK.reasonError(reason);
+      return { ok: changed.length > 0 && !any && !rm, errors: errors, reason: rm, changed: changed, nothing: changed.length === 0 };
+    }
+    // the desk_update_ports payload; leave_pds is sent only to a phase 21 database (an older one keeps the mark: the dashboard then clears it
+    // with set_port_pds after the save, the phase 14 way)
+    function deskPayload(o) {
+      var x = o || {}, types = !!(x.rights && x.rights.types);
+      return { client_id: x.clientId, box_id: x.boxId, np: Number(x.np), reason: String(x.reason == null ? '' : x.reason).trim(),
+               ports: (x.changed || []).map(function (p) { var q = { port: p.port, status: p.status, tag_acct: p.tag_acct }; if (p.leave_pds && types) q.leave_pds = true; return q; }) };
+    }
+    // ---------- NAP Audit (phone) ----------
+    // a: {ports: [{port, label, tag_acct}], photos, declaredFull, jobId, rights}. Same order as NapCore.validateAudit.
+    function validateAudit(a) {
+      var x = a || {}, errors = [], ports = x.ports || [], rr = x.rights || {}, nums = {};
+      ports.forEach(function (p) { if (Number.isInteger(p.port) && p.port >= 1 && p.port <= 8) nums[p.port] = true; });
+      if (ports.length !== 8 || Object.keys(nums).length !== 8 || !ports.every(function (p) { return isChoice(p.label) && Number.isInteger(p.port); }))
+        errors.push({ code: 'NAP_PORTS_INCOMPLETE', msg: 'Every port from P1 to P8 needs a status.' });
+      var noTag = ports.filter(function (p) { return p.label === L.OCC_T && !ACCT.norm(p.tag_acct); }).map(function (p) { return 'P' + p.port; });
+      if (noTag.length) errors.push({ code: 'NAP_TAG_REQUIRED', msg: 'Enter the acct no. on the label of ' + noTag.join(', ') + '.' });
+      var bad = ports.filter(function (p) { return acctRule(p.label) !== 'none' && ACCT.norm(p.tag_acct) && !ACCT.valid(p.tag_acct); })
+        .map(function (p) { return 'P' + p.port + ': ' + ACCT.error(p.tag_acct); });
+      if (bad.length) errors.push({ code: 'NAP_TAG_FORMAT', msg: 'Account label ' + bad.join(' ') });
+      var pds = ports.filter(function (p) { return isPds(p.label); }).map(function (p) { return 'P' + p.port; });
+      if (pds.length && !rr.types) errors.push({ code: 'NAP_PDS_OLDER', msg: OLDER_MSG + ' (' + pds.join(', ') + ')' });
+      else if (pds.length && !rr.mark) errors.push({ code: 'NAP_FORBIDDEN', msg: 'You cannot set PDS statuses (' + pds.join(', ') + ').' });
+      if (!(x.photos >= 1)) errors.push({ code: 'NAP_PHOTO_REQUIRED', msg: 'At least one photo of the NAP reading is required.' });
+      if (x.declaredFull) {
+        var free = ports.filter(function (p) { return isFree(p.label); }).map(function (p) { return 'P' + p.port; });
+        if (free.length) errors.push({ code: 'NAP_FULL_HAS_FREE', msg: 'Not a Full NAP: ' + free.join(', ') + ' is free. Install there or change the audit.' });
+        if (!String(x.jobId == null ? '' : x.jobId).trim()) errors.push({ code: 'NAP_JOB_REQUIRED', msg: 'A JO is required for a Full NAP.' });
+      }
+      return { ok: errors.length === 0, errors: errors };
+    }
+    function auditPorts(rows) { return (rows || []).map(function (p) { return send(p.port, p.label, p.tag_acct); }); }
+    // a save refused by a database WITHOUT phase 21 (it answers NAP_BAD_STATUS / NAP_PORTS_INCOMPLETE for a PDS status): the readable message
+    function olderServer(err, sentPds) {
+      var m = str(err && (err.message || err.code) || err);
+      return sentPds && /NAP_BAD_STATUS|NAP_PORTS_INCOMPLETE/.test(m) ? OLDER_MSG : '';
+    }
+    // ---------- the NAP card (nap.box_card) ----------
+    // the port breakdown in the order of the choices: a phase 21 card has 'ui' (exact); an older card is mapped (Released counted as Vacant;
+    // its PDS ports are still inside the Occupied counts, so the PDS line is "of them")
+    function breakdown(card) {
+      var c = card || {}, u = c.ui && typeof c.ui === 'object' ? c.ui : null, k = c.counts || {}, n = function (v) { var x = Number(v); return isFinite(x) && x > 0 ? Math.floor(x) : 0; };
+      var rows = u ? [[L.OCC_T, u.occ_t], [L.OCC_N, u.occ_n], [L.PDS_T, u.pds_t], [L.PDS_A, u.pds_a], [L.VACANT, u.vacant], [L.HILOSS, u.hiloss], [L.DEFECTIVE, u.defective], [L.UNVERIFIED, u.unverified]]
+        : [[L.OCC_T, k.awt], [L.OCC_N, k.awo], [L.VACANT, n(k.vacant) + n(k.released)], [L.HILOSS, k.hiloss], [L.DEFECTIVE, k.defective], [L.UNVERIFIED, k.unverified]];
+      return rows.map(function (r) { return { label: r[0], short: short(r[0]), cls: cls(r[0]), n: n(r[1]) }; });
+    }
+    // per NAP number of the card: the PDS type digits ('0' none, '1' For Tracing, '2' Deleted in ACL); {} for an older card
+    function cardTypes(card) {
+      var out = {}; ((card && card.pds_types) || []).forEach(function (r) { if (r && r.np != null) out[Number(r.np)] = str(r.t); });
+      return out;
+    }
+    function typeDigit(d) { return d === '2' ? 'DELETED_ACL' : d === '1' ? 'FOR_TRACING' : null; }
+    return { L: L, CHOICES: Object.freeze(CHOICES.slice()), TYPES: TYPES, FILTERS: FILTERS, OLDER_MSG: OLDER_MSG, typeOf: typeOf, label: label, ofRow: ofRow, isChoice: isChoice,
+             isPds: isPds, pdsType: pdsType, isFree: isFree, short: short, cls: cls, phone: phone, code: code, acctRule: acctRule, portError: portError, send: send,
+             rights: rights, choice: choice, deskDiff: deskDiff, deskValidate: deskValidate, deskPayload: deskPayload, validateAudit: validateAudit, auditPorts: auditPorts,
+             olderServer: olderServer, breakdown: breakdown, cardTypes: cardTypes, typeDigit: typeDigit };
+  })();
+  // ======================================================================================================================
 
   return {
+    p21: P21,
+    p20: P20,
     p18: P18,
     // phase 19: the account label rule (nap-27)
     acct: ACCT,

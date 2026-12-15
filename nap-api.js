@@ -495,6 +495,132 @@
     return api;
   };
   // ======================================================================================================================
+  // ---------- phase 15: DELETE / RESTORE a NAP, duplicate NP overlaps (nap-24). Self-contained block: adds methods to every api ----------
+  // A database without nap-24: the reads answer [] / null with .missing = true (the screens hide every control); writes throw.
+  function p15Api(client) {
+    var nap = function () { return client.schema('nap'); };
+    function missingFn(err) { return /PGRST202|could not find the function|does not exist|42883/i.test(String((err && err.message) || '') + ' ' + String((err && err.code) || '')) && !/^NAP_/.test(String((err && err.message) || '')); }
+    function soft(name, args) {
+      return Promise.resolve(nap().rpc(name, args)).then(function (r) {
+        if (r && r.error) { if (missingFn(r.error)) { var n = []; n.missing = true; return n; } throw fail(r.error, r.status); }
+        return (r && r.data) || [];
+      });
+    }
+    return {
+      // board: {box_id, stencil, active, deleted, counts, empty, needs_typed_confirm, can_delete, can_restore, …}; without nap-24: null
+      deleteBoxPreview: function (boxId) {
+        return Promise.resolve(nap().rpc('delete_box_preview', { p_box_id: boxId })).then(function (r) {
+          if (r && r.error) { if (missingFn(r.error)) return null; throw fail(r.error, r.status); }
+          return r && r.data && typeof r.data === 'object' ? r.data : null;
+        });
+      },
+      // payload = NapCore.p15.deletePayload(...) -> {ok, replay, box_id, stencil, deleted_at, deleted_by, cancelled_items, counts, empty}
+      deleteBox: function (payload) { return unwrap(nap().rpc('delete_box', { p_payload: payload })); },
+      // admin / super: payload = NapCore.p15.restorePayload(...) -> {ok, replay, box_id, stencil, restored_at, restored_by, overlaps}
+      restoreBox: function (payload) { return unwrap(nap().rpc('restore_box', { p_payload: payload })); },
+      // board: the other active boxes sharing the LP and a NAP number with the box (or with newStencil); [] (.missing without nap-24)
+      npOverlaps: function (boxId, newStencil) { return soft('np_overlaps', { p_box_id: boxId || null, p_new_stencil: newStencil || null }); },
+      // board: overlapping pairs, args = NapCore.p15.listArgs({barangay, limit, offset}); [] (.missing without nap-24)
+      listNpOverlaps: function (args) { return soft('list_np_overlaps', args || {}); },
+      // board: the deleted NAPs, args = NapCore.p15.listArgs({deleted: true, barangay, q, limit, offset}); [] (.missing without nap-24)
+      deletedBoxes: function (args) { return soft('deleted_boxes', args || {}); }
+    };
+  }
+  var createBase15 = create;
+  create = function (client) { var api = createBase15(client), d = p15Api(client); Object.keys(d).forEach(function (k) { api[k] = d[k]; }); return api; };
+  // ======================================================================================================================
+  // ---------- phase 16: the NAP CARD on the Board map (nap-25 nap.box_card). Self-contained block: adds one read to every api ----------
+  // A database without nap-25: boxCard answers {missing: true} (the dashboard then shows the card's instant part only and never asks again).
+  function p16Api(client) {
+    var nap = function () { return client.schema('nap'); };
+    function missingFn(err) { return /PGRST202|could not find the function|does not exist|42883/i.test(String((err && err.message) || '') + ' ' + String((err && err.code) || '')) && !/^NAP_/.test(String((err && err.message) || '')); }
+    return {
+      // viewer / NAP technician / board: {box_id, stencil, counts, nps, last, dispatch (board), geo_source, has_coords, reason, …} (no account numbers,
+      // photos or remark text); an inactive / deleted NAP: NAP_BAD_BOX; without nap-25: {missing: true}
+      boxCard: function (boxId) {
+        return Promise.resolve(nap().rpc('box_card', { p_box_id: boxId })).then(function (r) {
+          if (r && r.error) { if (missingFn(r.error)) return { missing: true }; throw fail(r.error, r.status); }
+          if (!r || !r.data || typeof r.data !== 'object' || Array.isArray(r.data)) throw fail({ message: 'NAP_ERROR: empty answer' });
+          return r.data;
+        });
+      }
+    };
+  }
+  var createBase16 = create;
+  create = function (client) { var api = createBase16(client), d = p16Api(client); Object.keys(d).forEach(function (k) { api[k] = d[k]; }); return api; };
+  // ======================================================================================================================
+  // ---------- phase 18: the NAP HISTORY in the NAP detail (nap-26 nap.box_history). Self-contained block: adds one read to every api ----------
+  // A database without nap-26: boxHistory answers {missing: true} (the dashboard then hides the section and never asks again).
+  function p18Api(client) {
+    var nap = function () { return client.schema('nap'); };
+    function missingFn(err) { return /PGRST202|could not find the function|does not exist|42883/i.test(String((err && err.message) || '') + ' ' + String((err && err.code) || '')) && !/^NAP_/.test(String((err && err.message) || '')); }
+    return {
+      // every Board role: {box_id, stencil, limit, last_update: {kind, at, by, names} | null, events: [...]} (no account numbers, photos, remark /
+      // reason / note text or GPS); limit 1..20 (default 10); an inactive / deleted NAP: NAP_BAD_BOX; without nap-26: {missing: true}
+      boxHistory: function (boxId, limit) {
+        var n = Math.floor(Number(limit)), args = { p_box_id: boxId, p_limit: isFinite(n) ? Math.max(1, Math.min(20, n)) : 10 };
+        return Promise.resolve(nap().rpc('box_history', args)).then(function (r) {
+          if (r && r.error) { if (missingFn(r.error)) return { missing: true }; throw fail(r.error, r.status); }
+          if (!r || !r.data || typeof r.data !== 'object' || Array.isArray(r.data)) throw fail({ message: 'NAP_ERROR: empty answer' });
+          return r.data;
+        });
+      }
+    };
+  }
+  var createBase18 = create;
+  create = function (client) { var api = createBase18(client), d = p18Api(client); Object.keys(d).forEach(function (k) { api[k] = d[k]; }); return api; };
+  // ======================================================================================================================
+  // ---------- phase 20: who may merge / delete / restore (nap-28 nap.my_merge_access). Self-contained block: adds one read to every api ----------
+  // A database without nap-28: myMergeAccess answers {missing: true} (the dashboard keeps the phase 12 rule: merge = admin only).
+  function p20Api(client) {
+    var nap = function () { return client.schema('nap'); };
+    function missingFn(err) { return /PGRST202|could not find the function|does not exist|42883/i.test(String((err && err.message) || '') + ' ' + String((err && err.code) || '')) && !/^NAP_/.test(String((err && err.message) || '')); }
+    return {
+      // {merge, delete, restore, merge_roles} for the signed-in account; without nap-28: {missing: true}
+      myMergeAccess: function () {
+        return Promise.resolve(nap().rpc('my_merge_access')).then(function (r) {
+          if (r && r.error) { if (missingFn(r.error)) return { missing: true }; throw fail(r.error, r.status); }
+          if (!r || !r.data || typeof r.data !== 'object' || Array.isArray(r.data)) throw fail({ message: 'NAP_ERROR: empty answer' });
+          return r.data;
+        });
+      }
+    };
+  }
+  var createBase20 = create;
+  create = function (client) { var api = createBase20(client), d = p20Api(client); Object.keys(d).forEach(function (k) { api[k] = d[k]; }); return api; };
+  // ======================================================================================================================
+  // ---------- phase 21: the PDS statuses (nap-29 nap.port_pds_marks, audit_ports.pds_type). Self-contained block: adds two reads to every api ----------
+  // A database without nap-29: portPdsMarks falls back to the phase 14 nap.port_flags (every mark = For Tracing), auditPdsTypes answers []
+  // with .missing = true (the audit views then show the stored statuses, Released as Vacant).
+  function p21Api(client) {
+    var nap = function () { return client.schema('nap'); };
+    function missing(err) { return /PGRST202|PGRST204|could not find|does not exist|42883|42703/i.test(String((err && err.message) || '') + ' ' + String((err && err.code) || '')) && !/^NAP_/.test(String((err && err.message) || '')); }
+    return {
+      // the PDS ports of one box [{np, port, pds, pds_by, pds_at, pds_note, pds_type}]; .older = true when read through port_flags (no type)
+      portPdsMarks: function (boxId) {
+        return Promise.resolve(nap().rpc('port_pds_marks', { p_box_id: boxId })).then(function (r) {
+          if (r && r.error) {
+            if (!missing(r.error)) throw fail(r.error, r.status);
+            return Promise.resolve(nap().rpc('port_flags', { p_box_id: boxId })).then(function (q) {
+              if (q && q.error) { if (missing(q.error)) { var n = []; n.missing = true; return n; } throw fail(q.error, q.status); }
+              var rows = ((q && q.data) || []).map(function (x) { return Object.assign({}, x, { pds_type: 'FOR_TRACING' }); }); rows.older = true; return rows;
+            });
+          }
+          return (r && r.data) || [];
+        });
+      },
+      // the PDS statuses one audit recorded [{port, pds_type, old_pds_type}] (rows without a PDS status left out)
+      auditPdsTypes: function (auditId) {
+        return Promise.resolve(nap().from('audit_ports').select('port,pds_type,old_pds_type').eq('audit_id', auditId).order('port')).then(function (r) {
+          if (r && r.error) { if (missing(r.error)) { var n = []; n.missing = true; return n; } throw fail(r.error, r.status); }
+          return ((r && r.data) || []).filter(function (x) { return x && (x.pds_type || x.old_pds_type); });
+        });
+      }
+    };
+  }
+  var createBase21 = create;
+  create = function (client) { var api = createBase21(client), d = p21Api(client); Object.keys(d).forEach(function (k) { api[k] = d[k]; }); return api; };
+  // ======================================================================================================================
 
   return { create: create, BUCKET: BUCKET, isAuthError: isAuthError, signInFirst: signInFirst, guardAuth: guardAuth };
 });
