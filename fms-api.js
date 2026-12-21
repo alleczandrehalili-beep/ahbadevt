@@ -33,7 +33,7 @@
           unwrap(fms().from('vehicle_equipment').select('*').eq('vehicle_id', id)), listBy('equipment_audits', id, 'audited_on')
         ]).then(function (r) {
           var pms = (r[8] || []).sort(function (a, b) { return a.rule_id - b.rule_id; }); var odo = pms.filter(function (p) { return p.current_km != null; })[0]; var v = r[0];
-          var due = Core.registrationNextDue(v.reg_month || Core.renewalMonthFromPlate(v.plate), v.reg_week || Core.registrationWeekFromPlate(v.plate) || 4);   // next deadline on or after today — same rule as fms.registration_next_due()
+          var due = Core.registrationDue(v.reg_month || Core.renewalMonthFromPlate(v.plate), v.reg_week || Core.registrationWeekFromPlate(v.plate) || 4, v.reg_done_year);   // same rule as fms.registration_due(): stays until marked Registered ✓
           var checks = r[9] || [];
           var eqMissing = (r[10] || []).filter(function (e) { return e.issued !== false && e.status === 'missing'; }).map(function (e) { return { key: e.key, label: e.label, present: false, remarks: e.missing_remarks || '', missing_since: e.missing_since, missing_by: e.missing_by }; });   // vehicle_equipment.status = source of truth (sticky missing)
           return { vehicle: v, odometer: odo ? { km: Number(odo.current_km), at: odo.current_km_at, source: odo.current_km_source || 'gate log' } : null, insurance: r[2], requests: decorate(r[3]), repairs: r[4], incidents: r[5], expenses: r[6], documents: r[7], checks: checks, pms: pms, registration_due: due,
@@ -43,6 +43,8 @@
       saveVehicle: function (v) { v = Object.assign({}, v, { plate: Core.normPlate(v.plate) }); if (!v.plate) return Promise.reject(new Error('FMS: plate required'));
         if (v.reg_month == null || v.reg_month === '') v.reg_month = Core.renewalMonthFromPlate(v.plate); if (v.reg_week == null || v.reg_week === '') v.reg_week = Core.registrationWeekFromPlate(v.plate);   // registration reminder defaults (LTO: last digit = month, second-to-last = week)
         return save('vehicles', v); },
+      markRegistered: function (id) { return unwrap(fms().rpc('mark_registered', { p_vehicle: id })); },   // admin only; the RPC enforces the 60-day window
+      undoRegistered: function (id) { return unwrap(fms().rpc('undo_registered', { p_vehicle: id })); },
       saveInsurance: function (i) { if (Core.INS_KINDS.indexOf(i.kind) < 0) return Promise.reject(new Error('FMS: bad insurance kind')); return save('insurance', i); },
       softDelete: function (table, id) { return unwrap(fms().from(table).update({ deleted_at: new Date().toISOString() }).eq('id', id)).then(function () { return { ok: true }; }); },
       // ---- requests ----
@@ -117,7 +119,7 @@
       // ---- settings ----
       getSettings: function () {
         return Promise.all([unwrap(fms().from('pms_rules').select('*').order('sort_order')), unwrap(fms().from('members').select('*').is('deleted_at', null)), unwrap(fms().from('settings').select('*'))])
-          .then(function (r) { var s = {}; (r[2] || []).forEach(function (x) { s[x.key] = x.value; }); return { pms_rules: r[0] || [], members: r[1] || [], push_teams: s.push_teams || '', pms_standard_cost: s.pms_standard_cost || '' }; });
+          .then(function (r) { var s = {}; (r[2] || []).forEach(function (x) { s[x.key] = x.value; }); return { pms_rules: r[0] || [], members: r[1] || [], push_teams: s.push_teams || '', pms_standard_cost: s.pms_standard_cost || '', auto_requests: s.auto_requests === 'on' ? 'on' : 'off', checklist_requests: s.checklist_requests === 'off' ? 'off' : 'on' }; });
       },
       savePmsRule: function (r) { return save('pms_rules', r); },
       saveMember: function (m) { return one(fms().from('members').upsert({ username: m.username, role: m.role === 'admin' ? 'admin' : null, role_title: m.role_title || 'Fleet admin', notify: m.notify !== false, push_team: m.push_team || null, deleted_at: m.deleted_at || null }, { onConflict: 'username' }).select('*')); },
