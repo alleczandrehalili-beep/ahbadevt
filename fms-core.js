@@ -10,16 +10,16 @@
   var REQ_STATUS = ['reported', 'for_canvass', 'for_approval', 'approved', 'funded', 'ongoing', 'done', 'closed', 'rejected'];
   var STATUS_LABEL = { reported: 'Reported', for_canvass: 'For canvass', for_approval: 'For approval', approved: 'For funding', funded: 'Funded', ongoing: 'Ongoing', done: 'Done', closed: 'Closed', rejected: 'Rejected' };
   var OPEN_STATUS = ['reported', 'for_canvass', 'for_approval', 'approved', 'funded', 'ongoing', 'done'];
-  var REQ_KINDS = ['repair', 'pms', 'registration'];
-  var KIND_LABEL = { repair: 'Repair', pms: 'PMS', registration: 'Registration' };
+  var REQ_KINDS = ['repair', 'pms'];   // owner 2026-12-21: registration is no longer a request — it is a calendar reminder on the vehicle (month + week)
+  var KIND_LABEL = { repair: 'Repair', pms: 'PMS', registration: 'Registration' };   // 'registration' label kept only for rows created before 2026-12-21
   var REQ_SOURCES = ['admin', 'driver', 'checklist', 'system'];
-  // from -> { to: who }   'admin' = admin or superadmin · 'approver' = approver title or superadmin · 'system' = only via the approval rule · 'registration' = only via the renewal auto-close
+  // from -> { to: who }   'admin' = admin or superadmin · 'approver' = approver title or superadmin · 'system' = only via the approval rule
   var TRANSITIONS = {
     reported: { for_canvass: 'admin', rejected: 'approver' },
     for_canvass: { for_approval: 'admin' },
     for_approval: { approved: 'system', rejected: 'approver' },
     approved: { funded: 'admin' },
-    funded: { ongoing: 'admin', closed: 'registration' },
+    funded: { ongoing: 'admin' },
     ongoing: { done: 'admin' },
     done: { closed: 'admin' }
   };
@@ -35,7 +35,7 @@
   var REPAIR_KINDS = ['pms', 'repair', 'body', 'tire', 'battery', 'electrical', 'other'];
   var INS_KINDS = ['ctpl', 'comprehensive'];
   var DOC_KINDS = ['or_cr', 'insurance', 'receipt', 'signed_jo', 'photo', 'other'];
-  var EXP_KINDS = ['repair', 'registration', 'insurance', 'other'];
+  var EXP_KINDS = ['repair', 'insurance', 'other'];
   var CLAIM_STATUS = ['none', 'filed', 'approved', 'denied', 'paid'];
   var VEHICLE_STATUS = ['active', 'in_shop', 'retired'];
   var BLOWBAGETS = [['brakes', 'Brakes'], ['lights', 'Lights'], ['oil', 'Oil'], ['water', 'Water'], ['battery', 'Battery'], ['air', 'Air (tire pressure)'], ['gas', 'Gas'], ['engine', 'Engine'], ['tires', 'Tires'], ['self', 'Self (driver fit to drive)']];
@@ -53,9 +53,11 @@
     });
   }
   function equipmentMissing(items) { return (items || []).filter(function (i) { return i.present === false || i.ok === false || i.status === 'missing'; }); }
-  // ---- thresholds (Rev 3): PMS notice 1,000 km / 30 d; registration notice 60 d; insurance 30 d ----
-  var DUE_DAYS = 30, DUE_KM = 1000, REG_NOTICE_DAYS = 60, PMS_NOTICE_KM = 1000, PMS_NOTICE_DAYS = 30;
-  var THRESH_DAYS = [30, 7, 0], REG_THRESH_DAYS = [60, 30, 7, 0], THRESH_KM = [1000, 0];
+  // ---- thresholds: PMS notice 1,000 km / 30 d; insurance 30 d; registration reminder 14 d before the deadline (owner 2026-12-21) ----
+  var DUE_DAYS = 30, DUE_KM = 1000, REG_NOTICE_DAYS = 14, PMS_NOTICE_KM = 1000, PMS_NOTICE_DAYS = 30;
+  var THRESH_DAYS = [30, 7, 0], REG_THRESH_DAYS = [14], THRESH_KM = [1000, 0];
+  var MONTH_NAMES = ['', 'January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  var REG_WEEKS = [1, 2, 3, 4], WEEK_LABEL = { 1: '1st week', 2: '2nd week', 3: '3rd week', 4: '4th week' };
   var DEFAULT_PMS = [{ label: 'PMS (change oil + basic cleaning / check-up)', every_km: 5000, every_months: 6, sort_order: 10 }];
 
   function pad(n) { return String(n).padStart(2, '0'); }
@@ -67,13 +69,19 @@
   function normPlate(p) { return String(p == null ? '' : p).toUpperCase().replace(/[^A-Z0-9]/g, ''); }
   // LTO: last digit of the plate = renewal month (1..9 = Jan..Sep, 0 = Oct). null when the plate has no digit.
   function renewalMonthFromPlate(plate) { var m = normPlate(plate).match(/(\d)(?!.*\d)/); if (!m) return null; var d = Number(m[1]); return d === 0 ? 10 : d; }
-  // Next due = end of the renewal month, in the year after the last renewal (or the current year when never renewed). The OR/CR expiry, when encoded, wins over this.
-  function registrationDueOn(renewalMonth, lastRenewedOn, todayStr) {
-    if (!renewalMonth) return null;
-    todayStr = todayStr || today();
-    var y = lastRenewedOn ? Number(lastRenewedOn.slice(0, 4)) + 1 : Number(todayStr.slice(0, 4));
-    return endOfMonth(y, Number(renewalMonth));
+  // LTO: the second-to-last digit of the plate = the week of that month: 1,2,3 = 1st week · 4,5,6 = 2nd · 7,8 = 3rd · 9,0 = 4th (last). null when the plate has fewer than two digits.
+  function registrationWeekFromPlate(plate) { var ds = normPlate(plate).replace(/\D/g, ''); if (ds.length < 2) return null; var d = Number(ds.charAt(ds.length - 2)); return d >= 1 && d <= 3 ? 1 : d >= 4 && d <= 6 ? 2 : d === 7 || d === 8 ? 3 : 4; }
+  // Deadline of a week: 7th, 14th, 21st, or the last day of the month (4th week).
+  function registrationDeadline(year, month, week) { var w = Number(week) || 4; return w === 4 ? endOfMonth(year, Number(month)) : year + '-' + pad(Number(month)) + '-' + pad(w * 7); }
+  // The reminder is purely calendar-based: the NEXT deadline on or after today (this year, else next year). Nothing is encoded per renewal.
+  function registrationNextDue(month, week, todayStr) {
+    if (!month) return null;
+    todayStr = todayStr || today(); var y = Number(todayStr.slice(0, 4)), d = registrationDeadline(y, month, week);
+    return d < todayStr ? registrationDeadline(y + 1, month, week) : d;
   }
+  function registrationLabel(month, week) { return month ? (WEEK_LABEL[Number(week) || 4] + ' of ' + MONTH_NAMES[Number(month)]) : ''; }
+  // The month + week whose deadline is the first one on or after a date (used by seeds / tests / "due soon" examples).
+  function registrationSlotOf(dateStr) { var day = Number(dateStr.slice(8, 10)); return { month: Number(dateStr.slice(5, 7)), week: day <= 7 ? 1 : day <= 14 ? 2 : day <= 21 ? 3 : 4 }; }
   function rank(s) { return s === 'overdue' ? 2 : s === 'due' ? 1 : 0; }
   function dateState(dueOn, todayStr, windowDays) {
     if (!dueOn) return { days: null, state: 'none' };
@@ -100,7 +108,7 @@
   function canReject(role, title) { return role === 'superadmin' || isApproverTitle(title); }
   function canTransition(from, to, role, title) {
     var who = TRANSITIONS[from] && TRANSITIONS[from][to]; if (!who) return false;
-    if (who === 'system' || who === 'registration') return false;
+    if (who === 'system') return false;
     if (who === 'approver') return canReject(role, title);
     return isAdminRole(role);
   }
@@ -115,7 +123,7 @@
   // ---- queue helpers ----
   function aging(requestedOn, status, todayStr) { if (!requestedOn || status === 'closed' || status === 'rejected') return null; return Math.max(0, daysBetween(requestedOn, todayStr || today())); }
   function queueSort(a, b) { return (PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority]) || ((b.aging == null ? -1 : b.aging) - (a.aging == null ? -1 : a.aging)) || String(a.requested_on).localeCompare(String(b.requested_on)); }
-  // Why a repair / PMS request cannot be closed yet. [] = may close. (Registration requests close through the renewal, not this gate.)
+  // Why a repair / PMS request cannot be closed yet. [] = may close.
   function closeBlockers(request, repair, docs) {
     var out = [], mine = (docs || []).filter(function (d) { return d.request_id === request.id && !d.deleted_at; });
     if (!mine.some(function (d) { return d.kind === 'receipt'; })) out.push('receipt not uploaded');
@@ -152,7 +160,7 @@
     PRIORITIES: PRIORITIES, ROLES: ROLES, ROLE_TITLES: ROLE_TITLES, APPROVER_TITLES: APPROVER_TITLES, TECH_TABLES: TECH_TABLES, REPAIR_KINDS: REPAIR_KINDS, INS_KINDS: INS_KINDS, DOC_KINDS: DOC_KINDS,
     EXP_KINDS: EXP_KINDS, CLAIM_STATUS: CLAIM_STATUS, VEHICLE_STATUS: VEHICLE_STATUS, BLOWBAGETS: BLOWBAGETS, FUEL_LEVELS: FUEL_LEVELS, EQUIPMENT: EQUIPMENT, equipmentLabel: equipmentLabel, equipmentChecklist: equipmentChecklist, equipmentMissing: equipmentMissing,
     DUE_DAYS: DUE_DAYS, DUE_KM: DUE_KM, REG_NOTICE_DAYS: REG_NOTICE_DAYS, PMS_NOTICE_KM: PMS_NOTICE_KM, PMS_NOTICE_DAYS: PMS_NOTICE_DAYS, THRESH_DAYS: THRESH_DAYS, REG_THRESH_DAYS: REG_THRESH_DAYS, THRESH_KM: THRESH_KM, DEFAULT_PMS: DEFAULT_PMS,
-    today: today, addDays: addDays, addMonths: addMonths, daysBetween: daysBetween, endOfMonth: endOfMonth, normPlate: normPlate, renewalMonthFromPlate: renewalMonthFromPlate, registrationDueOn: registrationDueOn,
+    today: today, addDays: addDays, addMonths: addMonths, daysBetween: daysBetween, endOfMonth: endOfMonth, normPlate: normPlate, renewalMonthFromPlate: renewalMonthFromPlate, registrationWeekFromPlate: registrationWeekFromPlate, registrationDeadline: registrationDeadline, registrationNextDue: registrationNextDue, registrationLabel: registrationLabel, registrationSlotOf: registrationSlotOf, MONTH_NAMES: MONTH_NAMES, REG_WEEKS: REG_WEEKS, WEEK_LABEL: WEEK_LABEL,
     dateState: dateState, pmsState: pmsState, pmsNotice: pmsNotice, isAdminRole: isAdminRole, isApproverTitle: isApproverTitle, canApprove: canApprove, canReject: canReject, canTransition: canTransition, canOverride: canOverride, canWrite: canWrite,
     approvalSatisfied: approvalSatisfied, approvalProgress: approvalProgress, aging: aging, queueSort: queueSort, closeBlockers: closeBlockers, joNo: joNo, overEstimate: overEstimate, checkSummary: checkSummary, toBeReleased: toBeReleased,
     crossedThresholds: crossedThresholds, sumParts: sumParts, aggregateReport: aggregateReport, peso: peso };
