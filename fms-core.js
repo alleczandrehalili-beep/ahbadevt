@@ -57,6 +57,7 @@
   var DUE_DAYS = 30, DUE_KM = 1000, REG_NOTICE_DAYS = 14, PMS_NOTICE_KM = 1000, PMS_NOTICE_DAYS = 30;
   var THRESH_DAYS = [30, 7, 0], REG_THRESH_DAYS = [14], THRESH_KM = [1000, 0];
   var MONTH_NAMES = ['', 'January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  var REG_MARK_WINDOW_DAYS = 60;
   var REG_WEEKS = [1, 2, 3, 4], WEEK_LABEL = { 1: '1st week', 2: '2nd week', 3: '3rd week', 4: '4th week' };
   var DEFAULT_PMS = [{ label: 'PMS (change oil + basic cleaning / check-up)', every_km: 5000, every_months: 6, sort_order: 10 }];
 
@@ -79,6 +80,13 @@
     todayStr = todayStr || today(); var y = Number(todayStr.slice(0, 4)), d = registrationDeadline(y, month, week);
     return d < todayStr ? registrationDeadline(y + 1, month, week) : d;
   }
+  // "Registered ✓" (owner 2026-12-21): reg_done_year = the last deadline year that is settled. The due date is the NEXT year's deadline and it STAYS
+  // (turning overdue) until the admin marks it registered; marking moves it one year on. doneYear null (legacy row) = plain calendar reminder.
+  function registrationDue(month, week, doneYear, todayStr) { if (!month) return null; if (doneYear == null || doneYear === '') return registrationNextDue(month, week, todayStr); return registrationDeadline(Number(doneYear) + 1, month, week); }
+  // Starting point for a vehicle (new, or its slot was changed): everything up to the last deadline that has already passed counts as settled → nothing starts overdue.
+  function registrationBaselineYear(month, week, todayStr) { if (!month) return null; todayStr = todayStr || today(); var y = Number(todayStr.slice(0, 4)); return registrationDeadline(y, month, week) < todayStr ? y : y - 1; }
+  // LTO accepts renewals early; the button is offered from 60 days before the deadline (and while overdue) so a double click cannot skip a year.
+  function canMarkRegistered(due, todayStr) { return !!due && daysBetween(todayStr || today(), due) <= REG_MARK_WINDOW_DAYS; }
   function registrationLabel(month, week) { return month ? (WEEK_LABEL[Number(week) || 4] + ' of ' + MONTH_NAMES[Number(month)]) : ''; }
   // The month + week whose deadline is the first one on or after a date (used by seeds / tests / "due soon" examples).
   function registrationSlotOf(dateStr) { var day = Number(dateStr.slice(8, 10)); return { month: Number(dateStr.slice(5, 7)), week: day <= 7 ? 1 : day <= 14 ? 2 : day <= 21 ? 3 : 4 }; }
@@ -160,7 +168,7 @@
     PRIORITIES: PRIORITIES, ROLES: ROLES, ROLE_TITLES: ROLE_TITLES, APPROVER_TITLES: APPROVER_TITLES, TECH_TABLES: TECH_TABLES, REPAIR_KINDS: REPAIR_KINDS, INS_KINDS: INS_KINDS, DOC_KINDS: DOC_KINDS,
     EXP_KINDS: EXP_KINDS, CLAIM_STATUS: CLAIM_STATUS, VEHICLE_STATUS: VEHICLE_STATUS, BLOWBAGETS: BLOWBAGETS, FUEL_LEVELS: FUEL_LEVELS, EQUIPMENT: EQUIPMENT, equipmentLabel: equipmentLabel, equipmentChecklist: equipmentChecklist, equipmentMissing: equipmentMissing,
     DUE_DAYS: DUE_DAYS, DUE_KM: DUE_KM, REG_NOTICE_DAYS: REG_NOTICE_DAYS, PMS_NOTICE_KM: PMS_NOTICE_KM, PMS_NOTICE_DAYS: PMS_NOTICE_DAYS, THRESH_DAYS: THRESH_DAYS, REG_THRESH_DAYS: REG_THRESH_DAYS, THRESH_KM: THRESH_KM, DEFAULT_PMS: DEFAULT_PMS,
-    today: today, addDays: addDays, addMonths: addMonths, daysBetween: daysBetween, endOfMonth: endOfMonth, normPlate: normPlate, renewalMonthFromPlate: renewalMonthFromPlate, registrationWeekFromPlate: registrationWeekFromPlate, registrationDeadline: registrationDeadline, registrationNextDue: registrationNextDue, registrationLabel: registrationLabel, registrationSlotOf: registrationSlotOf, MONTH_NAMES: MONTH_NAMES, REG_WEEKS: REG_WEEKS, WEEK_LABEL: WEEK_LABEL,
+    today: today, addDays: addDays, addMonths: addMonths, daysBetween: daysBetween, endOfMonth: endOfMonth, normPlate: normPlate, renewalMonthFromPlate: renewalMonthFromPlate, registrationWeekFromPlate: registrationWeekFromPlate, registrationDeadline: registrationDeadline, registrationNextDue: registrationNextDue, registrationDue: registrationDue, registrationBaselineYear: registrationBaselineYear, canMarkRegistered: canMarkRegistered, REG_MARK_WINDOW_DAYS: REG_MARK_WINDOW_DAYS, registrationLabel: registrationLabel, registrationSlotOf: registrationSlotOf, MONTH_NAMES: MONTH_NAMES, REG_WEEKS: REG_WEEKS, WEEK_LABEL: WEEK_LABEL,
     dateState: dateState, pmsState: pmsState, pmsNotice: pmsNotice, isAdminRole: isAdminRole, isApproverTitle: isApproverTitle, canApprove: canApprove, canReject: canReject, canTransition: canTransition, canOverride: canOverride, canWrite: canWrite,
     approvalSatisfied: approvalSatisfied, approvalProgress: approvalProgress, aging: aging, queueSort: queueSort, closeBlockers: closeBlockers, joNo: joNo, overEstimate: overEstimate, checkSummary: checkSummary, toBeReleased: toBeReleased,
     crossedThresholds: crossedThresholds, sumParts: sumParts, aggregateReport: aggregateReport, peso: peso };
