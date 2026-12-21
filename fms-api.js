@@ -27,25 +27,22 @@
       },
       getVehicle: function (id) {
         return Promise.all([
-          one(fms().from('vehicles').select('*').eq('id', id)), listBy('registrations', id, 'last_renewed_on'), listBy('insurance', id, 'expires_on'),
+          one(fms().from('vehicles').select('*').eq('id', id)), Promise.resolve([]) /* registration renewals are no longer recorded (calendar reminder since 2026-12-21) */, listBy('insurance', id, 'expires_on'),
           unwrap(fms().from('repair_requests').select(REQ_SELECT).eq('vehicle_id', id).is('deleted_at', null)), listBy('repairs', id, 'started_on'), listBy('incidents', id, 'happened_on'), listBy('expenses', id, 'spent_on'),
           listBy('documents', id, 'created_at'), unwrap(fms().from('pms_status').select('*').eq('vehicle_id', id)), unwrap(fms().from('daily_checks').select('*').eq('vehicle_id', id).is('deleted_at', null).order('work_date', { ascending: false }).limit(30)),
           unwrap(fms().from('vehicle_equipment').select('*').eq('vehicle_id', id)), listBy('equipment_audits', id, 'audited_on')
         ]).then(function (r) {
           var pms = (r[8] || []).sort(function (a, b) { return a.rule_id - b.rule_id; }); var odo = pms.filter(function (p) { return p.current_km != null; })[0]; var v = r[0];
-          var lr = (r[1] || [])[0]; var due = lr && lr.or_cr_expiry ? lr.or_cr_expiry : Core.registrationDueOn((lr && lr.renewal_month) || Core.renewalMonthFromPlate(v.plate), lr ? lr.last_renewed_on : null);
+          var due = Core.registrationNextDue(v.reg_month || Core.renewalMonthFromPlate(v.plate), v.reg_week || Core.registrationWeekFromPlate(v.plate) || 4);   // next deadline on or after today — same rule as fms.registration_next_due()
           var checks = r[9] || [];
           var eqMissing = (r[10] || []).filter(function (e) { return e.issued !== false && e.status === 'missing'; }).map(function (e) { return { key: e.key, label: e.label, present: false, remarks: e.missing_remarks || '', missing_since: e.missing_since, missing_by: e.missing_by }; });   // vehicle_equipment.status = source of truth (sticky missing)
-          return { vehicle: v, odometer: odo ? { km: Number(odo.current_km), at: odo.current_km_at, source: odo.current_km_source || 'gate log' } : null, registrations: r[1], insurance: r[2], requests: decorate(r[3]), repairs: r[4], incidents: r[5], expenses: r[6], documents: r[7], checks: checks, pms: pms, registration_due: due,
+          return { vehicle: v, odometer: odo ? { km: Number(odo.current_km), at: odo.current_km_at, source: odo.current_km_source || 'gate log' } : null, insurance: r[2], requests: decorate(r[3]), repairs: r[4], incidents: r[5], expenses: r[6], documents: r[7], checks: checks, pms: pms, registration_due: due,
             equipment: (r[10] && r[10].length) ? r[10] : Core.EQUIPMENT.map(function (e) { return { vehicle_id: id, key: e[0], label: e[1], issued: true }; }), equipment_audits: r[11] || [], equipment_missing: eqMissing };
         });
       },
-      saveVehicle: function (v) { v = Object.assign({}, v, { plate: Core.normPlate(v.plate) }); if (!v.plate) return Promise.reject(new Error('FMS: plate required')); return save('vehicles', v); },
-      saveRegistration: function (r) {
-        r = Object.assign({}, r); if (!r.last_renewed_on) return Promise.reject(new Error('FMS: last_renewed_on required'));
-        var month = r.renewal_month ? Promise.resolve(r.renewal_month) : one(fms().from('vehicles').select('plate').eq('id', r.vehicle_id)).then(function (v) { return Core.renewalMonthFromPlate(v.plate); });
-        return month.then(function (m) { r.renewal_month = m; return save('registrations', r); });   // the DB trigger closes a funded registration request when request_id is set
-      },
+      saveVehicle: function (v) { v = Object.assign({}, v, { plate: Core.normPlate(v.plate) }); if (!v.plate) return Promise.reject(new Error('FMS: plate required'));
+        if (v.reg_month == null || v.reg_month === '') v.reg_month = Core.renewalMonthFromPlate(v.plate); if (v.reg_week == null || v.reg_week === '') v.reg_week = Core.registrationWeekFromPlate(v.plate);   // registration reminder defaults (LTO: last digit = month, second-to-last = week)
+        return save('vehicles', v); },
       saveInsurance: function (i) { if (Core.INS_KINDS.indexOf(i.kind) < 0) return Promise.reject(new Error('FMS: bad insurance kind')); return save('insurance', i); },
       softDelete: function (table, id) { return unwrap(fms().from(table).update({ deleted_at: new Date().toISOString() }).eq('id', id)).then(function () { return { ok: true }; }); },
       // ---- requests ----
