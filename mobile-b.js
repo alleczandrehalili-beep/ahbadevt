@@ -109,6 +109,8 @@
         // Keep not-yet-synced (queued) job changes visible so a poll can't flicker them back to old state.
         try{ syncQLoad().forEach(it=>{ if(!_qMine(it))return; if((it.table||'jobs')!=='jobs')return; const id=(it.match&&it.match.id)||it.id; const j=jobs.find(x=>x.id===id); if(j) Object.assign(j, it.payload||it.patch); }); }catch(e){}   // 4B-3 P4: sariling pending changes LANG ang pinapatong sa view (_qMine: UUID o username ng PAREHONG account)
         await loadPhotos();
+        // QA loads na ibinigay ng dispatcher sa team (qa-08): sariling RPC, throttled sa module, at HINDI kailanman nagpapabagsak ng refresh.
+        if(window.MobileQaLoads){ try{ const q=await MobileQaLoads.refresh(); if(q&&q.fresh&&q.fresh.length){ playLoadSound(); notify('🆕 New QA load', q.fresh[0].subscriber||q.fresh[0].id); } }catch(e){} }
         // Detect brand-new load(s) for this team → distinct sound + notification
         const ids=new Set(jobs.map(j=>j.id));
         if(knownJobIds){
@@ -127,6 +129,9 @@
       if(x && x.load_type==='SLR-TICKET') return false;   // 🎫 tickets: exempt sa serial lock
       if(isQaReturned(x)) return false;   // ↩ ibinalik ng QA: exempt (hindi dapat maipit ang re-complete)
       if(x && ['en-route','on-site','in-progress'].includes(x.status)) return false;   // acting on the active load — OK
+      // qa-08: iisang lock para sa JO at QA load — habang may tumatakbong QA inspection, walang ibang load na magagalaw.
+      const qaBusy=window.MobileQaLoads?MobileQaLoads.activeId():'';
+      if(qaBusy){ toast('⚠ Tapusin muna ang kasalukuyang QA inspection: '+qaBusy+' — ipasa muna ang resulta bago mag-update ng iba.'); return true; }
       const busy=jobs.find(j=>j.load_type!=='SLR-TICKET'&&!isQaReturned(j)&&['en-route','on-site','in-progress'].includes(j.status));
       if(busy){ toast('⚠ Tapusin muna ang kasalukuyang load: '+busy.id+(busy.subscriber?' ('+busy.subscriber+')':'')+' — Complete, Cancel, o Incomplete bago mag-update ng iba.'); return true; }
       return false;
@@ -645,7 +650,17 @@
       el.querySelectorAll('[data-info]').forEach(b=>b.onclick=()=>showJobInfo(b.dataset.info));
     }
 
+    // qa-08: QA loads ng AHBA team — module sa mobile-qa-load.js. Tinatawag sa startApp (technician lang ang umaabot doon).
+    function qaLoadsInit(){
+      try{
+        if(!window.MobileQaLoads||!window.QaApi||!window.QaTeamDispatch||myRole!=='technician') return;
+        MobileQaLoads.init({api:QaApi.create(sb,{username:myTeam,supaUrl:SUPA_URL}), team:myTeam, toast, svg, compressImage, buildStamp, rerender:render, today:manilaDate,
+          getPos:()=>_getPos().then(p=>(p&&p.coords)?{lat:p.coords.latitude,lng:p.coords.longitude}:null).catch(()=>null),
+          jobBusy:()=>jobs.find(j=>j.load_type!=='SLR-TICKET'&&!isQaReturned(j)&&['en-route','on-site','in-progress'].includes(j.status))||null});
+      }catch(e){ console.warn('[QA loads] init',e&&e.message); }
+    }
     function render(){
+      if(window.MobileQaLoads&&MobileQaLoads.typing()) return;   // qa-08: huwag i-redraw habang nagta-type ng remarks ang tech (mawawala ang keyboard)
       const order={'en-route':0,'on-site':1,'in-progress':2,assigned:0,pending:1};
       // SLR tickets (gawa ng tech mismo) ay HIWALAY sa loads — sariling 🎫 Tickets tab.
       const isTk=j=>j.load_type==='SLR-TICKET';
@@ -655,9 +670,11 @@
       const doneToday=jobs.filter(j=>!isTk(j)&&j.status==='completed'&&sameManilaDay(j.updated_at));
       const cut7=Date.now()-7*24*3600*1000;
       const tickets=jobs.filter(j=>isTk(j)&&(!['completed','cancelled','negative'].includes(j.status)||(j.updated_at&&new Date(j.updated_at).getTime()>=cut7)));
-      $('#cToDo').textContent=todo.length;
-      $('#cActive').textContent=inprog.length;
-      $('#cDone').textContent=doneToday.length;
+      // qa-08: kasama sa bilang at sa listahan ang QA loads ng team (kasunod ng mga JO ng parehong tab)
+      const qaC=window.MobileQaLoads?MobileQaLoads.counts():{todo:0,inprogress:0,done:0};
+      $('#cToDo').textContent=todo.length+qaC.todo;
+      $('#cActive').textContent=inprog.length+qaC.inprogress;
+      $('#cDone').textContent=doneToday.length+qaC.done;
       document.querySelectorAll('.jobtabs .jt').forEach(b=>b.classList.toggle('active',b.dataset.view===viewMode));
 
       let list = viewMode==='todo'?todo : viewMode==='inprogress'?inprog : viewMode==='negative'?negs : viewMode==='tickets'?tickets : doneToday;
@@ -672,6 +689,9 @@
       if(viewMode==='history'){ renderTechHistory(el); return; }
       // 🎫 Tickets tab: laging may Create button sa itaas (AHBA technician teams).
       const tkBtnHtml=(viewMode==='tickets')?`<button class="addphoto" id="tkOpen" style="color:#0e6f52;border-color:#bfe6d5;background:#f3fbf7;font-weight:800">➕ Create SLR ticket</button>`:'';
+      const jobBusyId=(jobs.find(x=>!isTk(x)&&!isQaReturned(x)&&['en-route','on-site','in-progress'].includes(x.status))||{}).id;
+      const qaCards=(window.MobileQaLoads&&['todo','inprogress','done'].includes(viewMode))?MobileQaLoads.cards(viewMode,!!jobBusyId):'';
+      if(!list.length&&qaCards){ el.innerHTML=qaCards; MobileQaLoads.bind(el); return; }
       if(!list.length){
         const msg={todo:'No jobs to do right now.',inprogress:'No jobs in progress.',negative:'No negative job orders today.',done:'No completed jobs yet today.',tickets:'No SLR tickets yet. Create one for a repair job.'}[viewMode];
         el.innerHTML=tkBtnHtml+`<div class="empty">${svg('inbox')}${msg}<br>${viewMode==='tickets'?'Tickets you create appear here.':'New assignments appear here automatically.'}</div>`;
@@ -679,7 +699,7 @@
         return;
       }
       // serial lock: the one active LOAD (tickets are exempt — hindi sila nagla-lock at hindi nala-lock)
-      const busyId=(jobs.find(x=>!isTk(x)&&!isQaReturned(x)&&['en-route','on-site','in-progress'].includes(x.status))||{}).id;
+      const busyId=jobBusyId||((window.MobileQaLoads&&MobileQaLoads.activeId())?'__qa-load__':undefined);   // qa-08: ang tumatakbong QA load ay nagla-lock din ng mga JO
       el.innerHTML=tkBtnHtml+list.map(j=>{
         const f=FLOW[j.status]||{};
         const prio=j.priority?`<span class="prio" style="${j.priority!=='1st Load'?'color:#687974;background:#f1f3f1':''}">${j.priority}</span>`:'';
@@ -746,7 +766,8 @@
         return `<div class="job">${qaRet}<div class="job-head"><div><span class="job-id" data-info="${j.id}" style="cursor:pointer;text-decoration:underline">${j.id} ℹ︎</span><h3>${j.subscriber||'—'}${prio}</h3><p class="plan">${j.service_type||''} · ${j.plan||''}</p></div><span class="badge b-${j.status}">${statusLabel(j.status)}</span></div>
         <div class="job-meta"><div class="row">${svg('pin')}<span>${addr||'—'}</span></div><div class="row">${svg('clock')}<span>${(j.schedule||'Today').replace('Today, ','Today · ')}</span></div>${contact}${acct}${svc}${src}${drem}${vnote}${note}${negRemark}</div>
         ${extra}${actions}${expBtn}${negBtn}${cancelBtn}</div>`;
-      }).join('');
+      }).join('')+qaCards;
+      if(qaCards) MobileQaLoads.bind(el);
       const _tkb=$('#tkOpen'); if(_tkb) _tkb.onclick=openTicket;
       el.querySelectorAll('[data-next]').forEach(b=>b.onclick=()=>advance(b.dataset.id,b.dataset.next));
       el.querySelectorAll('[data-up]').forEach(inp=>inp.onchange=()=>{const id=inp.dataset.up,files=inp.files;uploadPhotos(id,files,inp.dataset.label);inp.value='';});
@@ -783,6 +804,7 @@
       $('#teamName').textContent=headerName();
       show('appView'); setSync('syncing','Connecting…'); signature=''; knownJobIds=null; primeAudio();
       napPilotInit();
+      qaLoadsInit();
       refresh();
       // Coalesce realtime bursts + the poll into ≤1 refetch per ~4s — lighter on the DB, still live.
       if(!startApp._coal){ startApp._coal=function(){ var now=Date.now(), gap=now-(startApp._rlast||0); if(gap>=4000){ startApp._rlast=now; refresh(); return; } if(startApp._rt) return; startApp._rt=setTimeout(function(){ startApp._rt=null; startApp._rlast=Date.now(); refresh(); }, 4000-gap); }; }

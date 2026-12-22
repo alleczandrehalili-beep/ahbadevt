@@ -25,6 +25,12 @@
         return pageAll(function () { return qa().from('audits').select('*').eq('assigned_to', u || username).is('deleted_at', null)
           .or('status.in.(assigned,in_progress),and(status.eq.done,inspected_at.gte.' + cutoff + ')').order('scheduled_date', { ascending: true }).order('sequence', { ascending: true }); });
       },
+      // ----- QA loads for SLI teams (qa-08): an AHBA technician team works a QA load through these RPCs -----
+      teamLoads: function () { return rpc('my_team_loads').then(function (d) { return d || []; }); },
+      teamProgress: function (id, step) { return rpc('team_progress', { p_id: id, p_step: step }); },
+      teamAddPhoto: function (id, label, path) { return rpc('team_add_photo', { p_id: id, p_label: label, p_path: path }); },
+      teamRemovePhoto: function (id, path) { return rpc('team_remove_photo', { p_id: id, p_path: path }); },
+      submitTeamAudit: function (id, payload) { return rpc('submit_team_audit', { p_id: id, p_payload: payload }); },
       startAudit: function (id, pos) { pos = pos || {}; return rpc('start_audit', { p_id: id, p_lat: pos.lat == null ? null : pos.lat, p_lng: pos.lng == null ? null : pos.lng }); },
       uploadPhoto: function (id, blob, meta) { meta = meta || {}; return upload('qa/' + id + '/' + safeName(meta.label) + '_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7) + '.jpg', blob, 'image/jpeg'); },
       uploadSignature: function (id, who, blob) { return upload('qa/' + id + '/sig_' + who + '_' + Date.now() + '.png', blob, 'image/png'); },
