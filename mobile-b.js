@@ -89,7 +89,7 @@
       const done=LABELS.filter(l=>byLabel[l]&&byLabel[l].length).length;
       const rows=LABELS.map((l,i)=>{
         const arr=byLabel[canonLabel(l)]||[]; const has=arr.length>0; const lab=l.replace(/"/g,'&quot;');   // FIX: canon ang slot label (v1 GUI slot ↔ canon ONU photos)
-        const thumb=has?`<div class="thumbs">${arr.map(p=>`<span style="position:relative;display:inline-block"><img src="${pubUrl(p)}" alt="" loading="lazy" decoding="async"><button type="button" data-delp="${p}" data-deljob="${id}" title="Delete" style="position:absolute;top:-6px;right:-6px;background:#c2503a;color:#fff;border:0;border-radius:50%;width:19px;height:19px;font-size:11px;line-height:1;padding:0">✕</button></span>`).join('')}</div>`:'';   // lazy: 25 thumbs ay hindi na sabay-sabay nagda-download (owner 2026-11-20 perf)
+        const thumb=has?`<div class="thumbs">${arr.map(p=>`<span style="position:relative;display:inline-block"><img src="${pubUrl(p)}" data-vw="${p}" data-vjob="${id}" data-vlab="${lab}" alt="" loading="lazy" decoding="async"><button type="button" data-delp="${p}" data-deljob="${id}" title="Delete" style="position:absolute;top:-6px;right:-6px;background:#c2503a;color:#fff;border:0;border-radius:50%;width:19px;height:19px;font-size:11px;line-height:1;padding:0">✕</button></span>`).join('')}</div>`:'';   // lazy: 25 thumbs ay hindi na sabay-sabay nagda-download (owner 2026-11-20 perf)
         return `<div class="pslot ${has?'done':''}"><div class="pslot-head"><span>${i+1}. ${l}</span><span class="pchk ${has?'ok':'need'}">${has?'✓':'•'}</span></div>${thumb}<div style="display:flex;gap:6px;margin-top:6px"><label class="addphoto pmini">${svg('camera')} Camera<input type="file" accept="image/*" capture="environment" hidden data-up="${id}" data-label="${lab}"></label><label class="addphoto pmini">${svg('note')} Album<input type="file" accept="image/*" hidden data-up="${id}" data-label="${lab}"></label></div></div>`;
       }).join('');
       // Owner 2026-10-13: TINANGGAL ang bulk "Quick upload" — bawat slot ay isa-isang
@@ -706,7 +706,7 @@
         const addr=(j.address||j.area||'').replace(/"/g,'');
         const n=photoCount(j.id);
         const allPhotos=jobPhotos(j.id);
-        const thumbs=allPhotos.slice(0,6).map(p=>`<img src="${pubUrl(p.path)}" alt="proof">`).join('')+(allPhotos.length>6?`<span class="more">+${allPhotos.length-6}</span>`:'');
+        const thumbs=allPhotos.slice(0,6).map((p,pi)=>`<img src="${pubUrl(p.path)}" alt="proof" data-pv="${j.id}" data-pvi="${pi}">`).join('')+(allPhotos.length>6?`<span class="more">+${allPhotos.length-6}</span>`:'');
 
         let extra='', actions='';
         const mapLink=`<a class="act ghost" href="https://maps.google.com/?q=${encodeURIComponent(addr)}" target="_blank" rel="noopener" aria-label="Map">${svg('pin')}</a>`;
@@ -772,6 +772,9 @@
       el.querySelectorAll('[data-next]').forEach(b=>b.onclick=()=>advance(b.dataset.id,b.dataset.next));
       el.querySelectorAll('[data-up]').forEach(inp=>inp.onchange=()=>{const id=inp.dataset.up,files=inp.files;uploadPhotos(id,files,inp.dataset.label);inp.value='';});
       el.querySelectorAll('[data-delp]').forEach(b=>b.onclick=()=>deletePhoto(b.dataset.deljob,b.dataset.delp));
+      // In-page lightbox (owner 2026-12-22): tap sa thumbnail = buksan sa app, hindi sa bagong tab; fallback new tab kung wala ang helper.
+      el.querySelectorAll('[data-vw]').forEach(im=>im.onclick=()=>{ const sib=[...im.closest('.thumbs').querySelectorAll('[data-vw]')]; const items=sib.map(x=>({url:pubUrl(x.dataset.vw),label:x.dataset.vlab||'',name:(jobById(x.dataset.vjob)||{}).subscriber})); if(window.openLightbox) openLightbox(items,sib.indexOf(im)); else window.open(pubUrl(im.dataset.vw),'_blank','noopener'); });
+      el.querySelectorAll('[data-pv]').forEach(im=>im.onclick=()=>{ const j2=jobById(im.dataset.pv); const items=jobPhotos(im.dataset.pv).map((p,i2)=>({url:pubUrl(p.path),label:p.label||('Photo '+(i2+1)),name:j2&&j2.subscriber})); if(window.openLightbox) openLightbox(items,(+im.dataset.pvi)||0); else if(items.length) window.open(items[(+im.dataset.pvi)||0].url,'_blank','noopener'); });
       el.querySelectorAll('[data-exp]').forEach(b=>b.onclick=()=>openMobileExpense(b.dataset.exp));
       el.querySelectorAll('[data-neg]').forEach(b=>b.onclick=()=>openNegative(b.dataset.neg));
       el.querySelectorAll('[data-cancel]').forEach(b=>b.onclick=()=>openNegative(b.dataset.cancel,'cancel'));

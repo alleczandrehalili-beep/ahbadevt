@@ -4,8 +4,88 @@
     const sb = window.supabase.createClient(SUPA_URL, SUPA_KEY);
 
     // ---- App version stamp + auto "new version" nudge (kills stale-cache confusion after deploy) ----
-    const APP_VERSION = '2026-12-22.1';
+    const APP_VERSION = '2026-12-22.2';
     function _stampVersion(){ try{ const m=document.getElementById('menuPop'); if(m && !document.getElementById('appVerStamp')){ const d=document.createElement('div'); d.id='appVerStamp'; d.textContent='v'+APP_VERSION; d.style.cssText='font:600 9px system-ui;color:#8a9894;padding:8px 12px;text-align:center;border-top:1px solid #eee'; m.appendChild(d); } }catch(e){} }
+    // ---------- 🖼 In-page photo lightbox (owner 2026-12-22, kapareho ng console) ----------
+    // Lahat ng picture ay bumubukas sa app mismo, hindi sa bagong browser tab:
+    // ✕ / tap sa dilim / Esc = balik · ←/→ o SWIPE = lipat · tap sa photo = zoom ·
+    // ⬇ Download = isang photo, filename kapareho ng bulk export ("SUBSCRIBER - LABEL.ext").
+    const LB_MIME_EXT={'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/gif':'gif','image/avif':'avif','image/heic':'heic','image/heif':'heif','image/tiff':'tif','image/bmp':'bmp','image/svg+xml':'svg'};
+    const lbSafe=s=>(s||'subscriber').replace(/[\\/:*?"<>|]+/g,'').replace(/\s+/g,' ').trim()||'subscriber';
+    const lbFileName=(name,label,ext)=>lbSafe(name)+' - '+lbSafe(label||'Photo')+'.'+(ext||'jpg');
+    (function(){
+      let dlg,img,capEl,cntEl,prevB,nextB,list=[],idx=0,swX=null;
+      function build(){
+        const st=document.createElement('style');
+        st.textContent='#ahbaLB{border:0;padding:0;background:transparent;max-width:100vw;max-height:100vh;width:100vw;height:100vh;outline:none}'
+          +'#ahbaLB::backdrop{background:rgba(5,20,17,.94)}'
+          +'#ahbaLB .lbWrap{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center}'
+          +'#ahbaLB .lbStage{flex:1;display:flex;align-items:center;justify-content:center;width:100%;min-height:0;overflow:auto;padding:12px;touch-action:pan-y}'
+          +'#ahbaLB img{max-width:96vw;max-height:76vh;border-radius:10px;box-shadow:0 18px 60px rgba(0,0,0,.5);cursor:zoom-in}'
+          +'#ahbaLB.zoom img{max-width:none;max-height:none;cursor:zoom-out}'
+          +'#ahbaLB .lbBar{flex:none;display:flex;align-items:center;gap:12px;padding:8px 14px 20px;color:#d7e8e0;font-size:12px}'
+          +'#ahbaLB .lbCap{font-weight:700;max-width:70vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}'
+          +'#ahbaLB .lbCnt{color:#8fb7a8;font-size:11px}'
+          +'#ahbaLB button{background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.25);color:#fff;border-radius:999px;width:40px;height:40px;font-size:16px;cursor:pointer;line-height:1}'
+          +'#ahbaLB .lbX{position:fixed;top:12px;right:12px}'
+          +'#ahbaLB .lbDl{position:fixed;top:12px;right:62px;width:auto;padding:0 13px;font-size:12px;font-weight:700;display:flex;align-items:center;gap:6px}'
+          +'#ahbaLB .lbPrev{position:fixed;left:8px;top:50%;transform:translateY(-50%)}'
+          +'#ahbaLB .lbNext{position:fixed;right:8px;top:50%;transform:translateY(-50%)}'
+          +'.thumbs img{cursor:zoom-in}';
+        document.head.appendChild(st);
+        dlg=document.createElement('dialog'); dlg.id='ahbaLB';
+        dlg.innerHTML='<div class="lbWrap">'
+          +'<button type="button" class="lbDl" title="Download this photo">⬇ Download</button>'
+          +'<button type="button" class="lbX" title="Close">✕</button>'
+          +'<button type="button" class="lbPrev" title="Previous">‹</button><button type="button" class="lbNext" title="Next">›</button>'
+          +'<div class="lbStage"><img alt=""></div>'
+          +'<div class="lbBar"><span class="lbCap"></span><span class="lbCnt"></span></div></div>';
+        document.body.appendChild(dlg);
+        img=dlg.querySelector('img'); capEl=dlg.querySelector('.lbCap'); cntEl=dlg.querySelector('.lbCnt');
+        prevB=dlg.querySelector('.lbPrev'); nextB=dlg.querySelector('.lbNext');
+        dlg.querySelector('.lbX').onclick=closeLb;
+        dlg.querySelector('.lbDl').onclick=e=>{e.stopPropagation();lbDownload();};
+        prevB.onclick=e=>{e.stopPropagation();go(-1);};
+        nextB.onclick=e=>{e.stopPropagation();go(1);};
+        img.onclick=e=>{e.stopPropagation();dlg.classList.toggle('zoom');};
+        dlg.onclick=e=>{ if(e.target===dlg||e.target.classList.contains('lbWrap')||e.target.classList.contains('lbStage')) closeLb(); };
+        dlg.addEventListener('cancel',e=>{e.preventDefault();closeLb();});
+        dlg.addEventListener('keydown',e=>{ if(e.key==='ArrowLeft')go(-1); else if(e.key==='ArrowRight')go(1); });
+        // Swipe pakaliwa/pakanan = lipat ng photo (hindi kapag naka-zoom, para makapag-scroll)
+        dlg.addEventListener('pointerdown',e=>{ swX=e.clientX; },{passive:true});
+        dlg.addEventListener('pointerup',e=>{ if(swX==null||dlg.classList.contains('zoom')) { swX=null; return; } const d=e.clientX-swX; swX=null; if(Math.abs(d)>44) go(d<0?1:-1); },{passive:true});
+      }
+      function paint(){
+        const p=list[idx]||{};
+        img.src=p.url; img.alt=p.label||'';
+        capEl.textContent=p.label||'';
+        cntEl.textContent=list.length>1?(idx+1)+' / '+list.length:'';
+        prevB.style.display=nextB.style.display=list.length>1?'':'none';
+        dlg.classList.remove('zoom');
+      }
+      function go(d){ if(list.length<2)return; idx=(idx+d+list.length)%list.length; paint(); }
+      function closeLb(){ try{dlg.close();}catch(_e){} img.src=''; }
+      async function lbDownload(){
+        const p=list[idx]||{};
+        try{
+          const blob=await (await fetch(p.url)).blob();
+          const mime=String(blob.type||'').split(';')[0].toLowerCase();
+          const pathExt=(String(p.url).split('?')[0].match(/\.([a-z0-9]{2,5})$/i)||[])[1];
+          const ext=LB_MIME_EXT[mime]||(pathExt?pathExt.toLowerCase():'')||'jpg';
+          const a=document.createElement('a'); a.href=URL.createObjectURL(blob);
+          a.download=lbFileName(p.name,p.label,ext);
+          document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(a.href),9000);
+        }catch(e){ try{ toast('Photo download failed: '+((e&&e.message)||e)); }catch(_e){} }
+      }
+      window.openLightbox=function(items,i){
+        if(!dlg) build();
+        list=(items||[]).map(x=>typeof x==='string'?{url:x}:x).filter(x=>x&&x.url);
+        if(!list.length) return;
+        idx=Math.min(Math.max((+i)||0,0),list.length-1);
+        paint();
+        if(!dlg.open){ try{dlg.showModal();}catch(_e){ dlg.show(); } }
+      };
+    })();
     function _showVerNudge(){
       if(document.getElementById('verNudge')) return;
       const b=document.createElement('div');
@@ -513,11 +593,12 @@
         const mine=(m.role==='team' && m.team===myTeam);
         const who=mine?'You':((m.sender||(m.role==='dispatch'?'Dispatch':(m.team||''))));
         const roleTag=(!mine && m.role==='dispatch' && m.sender_role)?(' · '+String(m.sender_role).replace(/</g,'&lt;')):'';
-        const img=m.image_path?`<a href="${pubUrl(m.image_path)}" target="_blank" rel="noopener"><img src="${pubUrl(m.image_path)}" alt="photo" style="max-width:100%;max-height:220px;border-radius:9px;display:block"></a>`:'';
+        const img=m.image_path?`<a class="dc-ph" href="${pubUrl(m.image_path)}" data-lbn="${String(who||'Chat').replace(/"/g,'&quot;').replace(/</g,'&lt;')}" rel="noopener"><img src="${pubUrl(m.image_path)}" alt="photo" style="max-width:100%;max-height:220px;border-radius:9px;display:block"></a>`:'';
         const txt=(m.body||'').trim()?`<div>${(m.body||'').replace(/</g,'&lt;')}</div>`:'';
         const bubble=`<div style="background:${mine?'#18a57b':'#eef1ed'};color:${mine?'#fff':'#26352f'};padding:${img&&!txt?'4px':'8px 11px'};border-radius:12px;font-size:13px;display:flex;flex-direction:column;gap:5px">${img}${txt}</div>`;
         return `<div style="align-self:${mine?'flex-end':'flex-start'};max-width:80%">${bubble}<div style="font-size:9px;color:#9aa6a2;margin-top:2px;text-align:${mine?'right':'left'}">${String(who).replace(/</g,'&lt;')}${roleTag} · ${fmtChatTime(m.created_at)}</div></div>`;
       }).join(''):'<div style="text-align:center;color:#9aa6a2;font-size:12px;padding:20px">No messages yet. Say hello 👋</div>';
+      el.querySelectorAll('a.dc-ph').forEach(a=>a.onclick=e=>{e.preventDefault();openLightbox([{url:a.href,label:'Chat photo',name:a.dataset.lbn||'Chat'}],0);});
       el.scrollTop=el.scrollHeight;
     }
     async function loadChat(){
@@ -556,7 +637,10 @@
       return aud==='all' || (myRole==='sales_agent'?aud==='sales':aud==='technician'); }
     function renderAnn(){
       const el=$('#annList'); if(!el)return; const list=annList.filter(audienceOk);
-      el.innerHTML=list.length?list.map(a=>`<div style="border:1px solid #e3e8e2;border-radius:11px;padding:11px">${a.photo_path?`<img src="${pubUrl(a.photo_path)}" alt="" style="width:100%;max-height:200px;object-fit:cover;border-radius:9px;margin-bottom:8px">`:''}<div style="font-weight:800;font-size:13px;color:#0e2b27">${a.photo_path?'🏆 ':''}${(a.title||'Announcement').replace(/</g,'&lt;')}</div><div style="font-size:12px;color:#3a4a45;margin-top:3px;white-space:pre-wrap">${(a.body||'').replace(/</g,'&lt;')}</div><div style="font-size:9px;color:#9aa6a2;margin-top:5px">${a.audience||'all'} · ${fmtChatTime(a.created_at)}</div></div>`).join(''):'<div style="text-align:center;color:#9aa6a2;font-size:12px;padding:20px">No announcements.</div>';
+      el.innerHTML=list.length?list.map(a=>`<div style="border:1px solid #e3e8e2;border-radius:11px;padding:11px">${a.photo_path?`<img src="${pubUrl(a.photo_path)}" data-annp="${pubUrl(a.photo_path)}" data-annt="${(a.title||'Announcement').replace(/</g,'&lt;').replace(/"/g,'&quot;')}" alt="" style="width:100%;max-height:200px;object-fit:cover;border-radius:9px;margin-bottom:8px;cursor:zoom-in">`:''}<div style="font-weight:800;font-size:13px;color:#0e2b27">${a.photo_path?'🏆 ':''}${(a.title||'Announcement').replace(/</g,'&lt;')}</div><div style="font-size:12px;color:#3a4a45;margin-top:3px;white-space:pre-wrap">${(a.body||'').replace(/</g,'&lt;')}</div><div style="font-size:9px;color:#9aa6a2;margin-top:5px">${a.audience||'all'} · ${fmtChatTime(a.created_at)}</div></div>`).join(''):'<div style="text-align:center;color:#9aa6a2;font-size:12px;padding:20px">No announcements.</div>';
+      const annImgs=[...el.querySelectorAll('[data-annp]')];
+      const annItems=annImgs.map(im=>({url:im.dataset.annp,label:im.dataset.annt||'Announcement',name:'AHBA announcement'}));
+      annImgs.forEach((im,i)=>im.onclick=()=>openLightbox(annItems,i));
     }
     async function loadAnn(){
       try{ const {data}=await sb.from('announcements').select('*').order('created_at',{ascending:false}).limit(50); annList=data||[]; annSeen=annList.filter(audienceOk).length; renderAnn(); renderAnnBanner(); }catch(e){}
