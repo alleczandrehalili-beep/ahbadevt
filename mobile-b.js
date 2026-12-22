@@ -79,6 +79,90 @@
     };
     const photosReqFor = job => photoLabelsFor(job).length;
     const relaxedPay = job => !!(job&&PHOTO_LABELS_BY_TYPE[job.load_type]);   // Transfer/IPTV: optional ang payment
+
+    // ---------- 🔌 Port availability upon completion (owner 2026-12-22) ----------
+    // Si TECHNICIAN ang nagta-type ng NAP stencil na ginamit niya; mula sa NP identifier ang
+    // bilang ng ports: bawat NP box = 8 (NP1=8 · NP1-2=16 · NP1-2-3=24), PER-NP ang numbering
+    // (NP1 P1–P8, NP2 P1–P8 …) na may TAB kada NP. Bawat port: vacant (available) o occupied
+    // (not available). REQUIRED bago ma-complete — lahat ng SLI types; hindi kasama ang
+    // SLR-TICKET at ang DOCSIS dwellings (walang NAP ang coax). Table: public.job_port_readings
+    // (ports-01 SQL); file-first ang save kagaya ng WIMS.
+    const portNpCount = v => { const m=String(v||'').toUpperCase().match(/NP\s*(\d+(?:\s*-\s*\d+)*)/); return m?m[1].split('-').length:0; };
+    const portApplies = j => !!j && j.load_type!=='SLR-TICKET' && !/DOCSIS/i.test(j.dwelling_type||'');
+    const portStore = {};   // per JO: { stencil, cur (aktibong NP tab), marks['vacant'|'occupied'] global index = np*8+port }
+    const portStOf = id => portStore[id] || (portStore[id] = { stencil:'', cur:0, marks:[] });
+    function portPaint(slot, id){
+      const s = portStOf(id), n = portNpCount(s.stencil), N = n*8;
+      if(s.cur >= n) s.cur = 0;
+      const esc = v => String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
+      let h = '<div class="pslot'+(n&&s.marks.slice(0,N).filter(Boolean).length===N?' done':'')+'" style="margin-top:8px">'
+        + '<div class="pslot-head"><span>🔌 PORT AVAILABILITY UPON COMPLETION <span style="color:#c2503a">· REQUIRED</span></span>'
+        + '<span class="pchk '+(n&&s.marks.slice(0,N).filter(Boolean).length===N?'ok':'need')+'">'+(n&&s.marks.slice(0,N).filter(Boolean).length===N?'✓':'•')+'</span></div>'
+        + '<div style="font-size:11px;font-weight:700;color:#4a5c56;margin-top:7px">NAP Stencil (i-type ang ginamit mo)</div>'
+        + '<input data-psten="'+esc(id)+'" value="'+esc(s.stencil)+'" autocapitalize="characters" autocorrect="off" spellcheck="false" autocomplete="off" maxlength="60" placeholder="e.g. QCY03 LP114 NP1-2" style="width:100%;box-sizing:border-box;border:1px solid #dfe5df;border-radius:10px;padding:10px;font-family:monospace;font-size:13px;text-transform:uppercase;margin-top:3px">';
+      if(!n){
+        h += '<div style="font-size:10.5px;font-weight:700;color:#c2503a;margin-top:5px">I-type ang stencil na may NP number — bawat NP = 8 ports (NP1 → 8 · NP1-2 → 16 · NP1-2-3 → 24)</div></div>';
+        slot.innerHTML = h; return;
+      }
+      h += '<div style="font-size:10.5px;font-weight:700;color:#0e6f52;margin-top:5px">✓ '+n+' NP box'+(n>1?'es':'')+' = '+N+' ports</div>';
+      if(n>1){
+        h += '<div style="display:flex;gap:6px;margin-top:7px">'+Array.from({length:n}).map((_,b)=>{
+          const mk = s.marks.slice(b*8,b*8+8).filter(Boolean).length;
+          return '<button type="button" data-pnp="'+b+'" style="flex:1;border:1px solid '+(b===s.cur?'#107b5e':'#dfe5df')+';background:'+(b===s.cur?'#107b5e':'#fff')+';color:'+(b===s.cur?'#fff':'#56655f')+';border-radius:9px;padding:7px 4px;font-weight:800;font-size:11px">NP'+(b+1)+(mk===8?' ✓':' · '+mk+'/8')+'</button>';
+        }).join('')+'</div>';
+      }
+      h += '<div style="display:grid;grid-template-columns:34px 1fr 1fr;margin-top:8px;border:1px solid #e3e8e2;border-radius:9px;overflow:hidden">'
+        + '<div style="background:#0e3531;color:#eaf5f1;font-weight:800;font-size:10px;padding:7px 4px"></div>'
+        + '<div style="background:#0e3531;color:#eaf5f1;font-weight:800;font-size:10px;padding:7px 4px;text-align:center">VACANT<br><small style="font-weight:600;font-size:8px">(available)</small></div>'
+        + '<div style="background:#5c1f18;color:#fbe9e7;font-weight:800;font-size:10px;padding:7px 4px;text-align:center">OCCUPIED<br><small style="font-weight:600;font-size:8px">(not available)</small></div>';
+      for(let j2=0;j2<8;j2++){
+        const i = s.cur*8+j2;
+        h += '<div style="font-weight:700;font-size:11px;display:flex;align-items:center;justify-content:center;background:#f4f8f5;border-top:1px solid #e9eeeb">P'+(j2+1)+'</div>';
+        [['vacant','#18a57b'],['occupied','#c2503a']].forEach(pv=>{
+          h += '<label style="display:flex;justify-content:center;align-items:center;padding:9px 0;border-top:1px solid #e9eeeb"><input type="radio" name="pr_'+esc(id)+'_'+i+'" data-pmark="'+i+'" data-pval="'+pv[0]+'" '+(s.marks[i]===pv[0]?'checked':'')+' style="width:17px;height:17px;accent-color:'+pv[1]+'"></label>';
+        });
+      }
+      const vac = s.marks.slice(0,N).filter(v=>v==='vacant').length;
+      const per = n>1 ? ' ('+Array.from({length:n}).map((_,b)=>'NP'+(b+1)+': '+s.marks.slice(b*8,b*8+8).filter(v=>v==='vacant').length).join(' · ')+')' : '';
+      h += '</div><div style="margin-top:8px;font-weight:800;font-size:12px;color:#0b5e44">Vacant: '+vac+' / '+N+per+'</div></div>';
+      slot.innerHTML = h;
+    }
+    function wirePortSlots(el){
+      el.querySelectorAll('.port-slot[data-pjob]').forEach(slot=>{
+        const id = slot.dataset.pjob;
+        portPaint(slot, id);
+        slot.oninput = e => { const t=e.target; if(t&&t.hasAttribute('data-psten')){ const s=portStOf(id); const was=portNpCount(s.stencil); s.stencil=t.value; const now2=portNpCount(s.stencil);
+          if(now2!==was){ s.marks=[]; s.cur=0; const keep=t.selectionStart; portPaint(slot,id); const inp=slot.querySelector('[data-psten]'); if(inp){ inp.focus(); try{ inp.setSelectionRange(keep,keep); }catch(_e){} } } } };
+        slot.onchange = e => { const t=e.target; if(t&&t.hasAttribute('data-pmark')){ const s=portStOf(id); s.marks[+t.dataset.pmark]=t.dataset.pval; portPaint(slot,id); } };
+        slot.onclick = e => { const b=e.target.closest('[data-pnp]'); if(b){ const s=portStOf(id); s.cur=+b.dataset.pnp; portPaint(slot,id); } };
+      });
+    }
+    function portGate(job){
+      if(!portApplies(job)) return '';
+      const s = portStOf(job.id), n = portNpCount(s.stencil);
+      if(!n) return 'Port reading: i-type ang NAP stencil na may NP number (hal. QCY03 LP114 NP1-2).';
+      const N = n*8, marked = s.marks.slice(0,N).filter(Boolean).length;
+      if(marked < N) return 'Port reading: markahan lahat ng ports — '+marked+'/'+N+' pa lang.';
+      return '';
+    }
+    async function portSubmit(id, job){
+      if(!portApplies(job)) return '';
+      const s = portStOf(id), n = portNpCount(s.stencil), N = n*8;
+      const ports = []; let vac = 0;
+      for(let i=0;i<N;i++){ const v=s.marks[i]; if(v==='vacant') vac++; ports.push({ np: Math.floor(i/8)+1, port: (i%8)+1, status: v }); }
+      try{
+        const { error } = await sb.from('job_port_readings').upsert(
+          { job_id:id, team:myTeam, stencil:s.stencil.trim().toUpperCase(), np_count:n, total_ports:N, vacant_count:vac, ports },
+          { onConflict:'job_id' });
+        if(error) throw error;
+        return '';
+      }catch(e){
+        const m = String((e&&e.message)||e);
+        if(/job_port_readings/.test(m) && /does not exist|relation|schema cache/i.test(m))
+          return 'Port reading: hindi pa naka-setup ang database (ports-01) — sabihan ang system owner.';
+        return 'Port reading save failed: '+m;
+      }
+    }
     // Bilangin lang ang mga label na kasama sa checklist ng MISMONG load type na ito.
     // FIX 2026-11-20 (slot #10 bug): i-canonicalize DIN ang checklist label sa paghahambing —
     // ang v1 (grandfathered) na "GUI SCREENSHOT" slot ay tumutugma na sa canon na "ONU" labels.
@@ -524,6 +608,13 @@
         wbtn.disabled=false; wbtn.textContent='Complete job';
         if(werr){ showErr('#payErr', werr); return; }
       }
+      // 🔌 Port reading — REQUIRED (owner 2026-12-22); file-first kagaya ng WIMS:
+      // kapag hindi nai-save ang reading, HINDI tutuloy ang completion.
+      { const perr=portGate(job); if(perr){ showErr('#payErr', perr); return; }
+        const pbtn=$('#paySave'); pbtn.disabled=true; pbtn.textContent='Saving ports…';
+        const perr2=await portSubmit(id, job);
+        pbtn.disabled=false; pbtn.textContent='Complete job';
+        if(perr2){ showErr('#payErr', perr2); return; } }
       const btn=$('#paySave'); btn.disabled=true; btn.textContent='Saving…';
       const now=new Date().toISOString();
       const hist=appendHist(await freshHist(id, job.history), `→ Completed (by ${myTeam} / ${shiftAccount}) · ${noPay?'no collection':(mode+' ₱'+amt+' · AR '+ar)}`+(svcRem?` · Service: ${svcRem}`:''));
@@ -714,7 +805,7 @@
         if(j.status==='in-progress'){
           const REQ=photosReqFor(j);
           const canDone=n>=REQ;
-          extra=photoSlots(j.id)+'<div class="wims-slot" data-wjob="'+j.id+'" data-ticket="'+(['SLR-TICKET','Transfer','IPTV'].includes(j.load_type)?'1':'')+'" data-lt="'+(j.load_type||'')+'" data-dwell="'+(j.dwelling_type||'')+'" data-iptvn="'+((j.play_type==='2-PLAY'||j.load_type==='IPTV')?Math.max(1,parseInt(j.addon_count,10)||1):0)+'"></div>';
+          extra=photoSlots(j.id)+(portApplies(j)?'<div class="port-slot" data-pjob="'+j.id+'"></div>':'')+'<div class="wims-slot" data-wjob="'+j.id+'" data-ticket="'+(['SLR-TICKET','Transfer','IPTV'].includes(j.load_type)?'1':'')+'" data-lt="'+(j.load_type||'')+'" data-dwell="'+(j.dwelling_type||'')+'" data-iptvn="'+((j.play_type==='2-PLAY'||j.load_type==='IPTV')?Math.max(1,parseInt(j.addon_count,10)||1):0)+'"></div>';
           actions=`<div class="job-actions">${mapLink}<button class="act done" data-next="completed" data-id="${j.id}" ${canDone?'':'disabled'}>${svg('check')}Mark complete${canDone?'':` (${n}/${REQ})`}</button></div>`;
         } else if(j.status==='completed'){
           extra=allPhotos.length?`<div class="photos"><div class="photos-head"><span>Proof photos</span><span class="count ok">${allPhotos.length}</span></div><div class="thumbs">${thumbs}</div></div>`:'';
@@ -779,6 +870,7 @@
       el.querySelectorAll('[data-neg]').forEach(b=>b.onclick=()=>openNegative(b.dataset.neg));
       el.querySelectorAll('[data-cancel]').forEach(b=>b.onclick=()=>openNegative(b.dataset.cancel,'cancel'));
       try{ if(window.wimsMountAll) window.wimsMountAll(); }catch(e){}
+      try{ wirePortSlots(el); }catch(e){}
       el.querySelectorAll('[data-info]').forEach(b=>b.onclick=()=>showJobInfo(b.dataset.info));
     }
 
