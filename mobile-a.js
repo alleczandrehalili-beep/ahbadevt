@@ -4,7 +4,7 @@
     const sb = window.supabase.createClient(SUPA_URL, SUPA_KEY);
 
     // ---- App version stamp + auto "new version" nudge (kills stale-cache confusion after deploy) ----
-    const APP_VERSION = '2026-12-22.3';
+    const APP_VERSION = '2026-12-23.1';
     function _stampVersion(){ try{ const m=document.getElementById('menuPop'); if(m && !document.getElementById('appVerStamp')){ const d=document.createElement('div'); d.id='appVerStamp'; d.textContent='v'+APP_VERSION; d.style.cssText='font:600 9px system-ui;color:#8a9894;padding:8px 12px;text-align:center;border-top:1px solid #eee'; m.appendChild(d); } }catch(e){} }
     // ---------- 🖼 In-page photo lightbox (owner 2026-12-22, kapareho ng console) ----------
     // Lahat ng picture ay bumubukas sa app mismo, hindi sa bagong browser tab:
@@ -949,7 +949,8 @@
       const outMap={}, inMap={};
       gates.forEach(g=>{ if((g.gate_type||'outgoing')==='incoming'){ if(!inMap[g.team]) inMap[g.team]=g; } else { if(!outMap[g.team]) outMap[g.team]=g; } });
       const seen={}, rows=[];
-      att.forEach(a=>{ if(/^AHBA_SLI/i.test(a.username) && !seen[a.username]){ seen[a.username]=1; rows.push(a); } });
+      // Owner 2026-12-23: ang gate list ay in-house field teams — SLI + SLR + OMT + QAS (hindi sales/subcon/security)
+      att.forEach(a=>{ if(/^AHBA_(SLI|SLR|OMT|QAS)/i.test(a.username) && !seen[a.username]){ seen[a.username]=1; rows.push(a); } });
       $('#secStamp').textContent=rows.length+' team(s) in';
       const card=(a,which)=>{
         const crew=[a.crew_driver,a.crew_tech1,a.crew_tech2].filter(Boolean).join(', ')||'— no declared crew —';
@@ -1005,6 +1006,15 @@
       const vehRem = isIn ? ($('#sec_veh_remarks').value.trim()||'none') : '';
       const btn=$('#secSave'); btn.disabled=true; btn.textContent='Saving…';
       const now=new Date().toISOString();
+      // Anti-doble (2026-12-23): minsan nagre-record ulit ang guard habang mabagal ang signal.
+      // (a) in-session mark — humaharang kahit offline; (b) fresh DB re-check bago mag-insert.
+      const dupKey=team+'|'+mode+'|'+manilaDate();
+      submitGate._done=submitGate._done||{};
+      if(submitGate._done[dupKey]){ toast((isIn?'Incoming':'Outgoing')+' SVC is already recorded for '+team); closeSec(); loadSecTeams(); btn.disabled=false; btn.textContent=isIn?'Record Incoming SVC':'Record Outgoing SVC'; return; }
+      try{
+        const {data:dup}=await sb.from('gate_logs').select('id').eq('team',team).eq('work_date',manilaDate()).eq('gate_type',mode).limit(1);
+        if(dup&&dup.length){ submitGate._done[dupKey]=1; toast((isIn?'Incoming':'Outgoing')+' SVC is already recorded for '+team); closeSec(); loadSecTeams(); btn.disabled=false; btn.textContent=isIn?'Record Incoming SVC':'Record Outgoing SVC'; return; }
+      }catch(e){}   // offline/dead check → tuloy pa rin (ang in-session mark ang proteksyon sa re-tap)
       try{
         let photoPath=null;
         if(isIn && secPhotoFile){
@@ -1015,6 +1025,7 @@
         else { Object.assign(row,{vehicle_remarks:vehRem, photo_path:photoPath}); }
         const gateOk=await saveWrite('gate_logs','insert',{},row);   // queued if offline
         const gateQueued=saveWrite.queued;   // 4B-3: hulihin bago ang susunod na saveWrite
+        if(gateOk||gateQueued) submitGate._done[dupKey]=1;   // anti-doble: na-save/na-pila na → huwag nang tanggapin ang re-tap
         if(!isIn){ await saveWrite('attendance','update',{username:team, work_date:manilaDate()},{deployed_verified:true, verified_by:myTeam, verified_at:now}); }
         // 4B-3: "will sync" LANG kapag talagang naka-pila; sa permanent failure ang
         // saveWrite na mismo ang nagpakita ng ❌ — huwag itong patungan ng "recorded".
